@@ -643,7 +643,13 @@ export const getNextPlayMusicInfo = async (): Promise<LX.Player.PlayMusicInfo | 
 
   if (playerState.playMusicInfo.musicInfo == null) return null
 
-  if (randomNextMusicInfo.info) return randomNextMusicInfo.info
+  // 缓存的随机下一首只在仍是随机模式时有效：用户切到顺序/循环等模式后，
+  // 再按缓存走就会放错歌（切一次不生效、得切两次的 bug 根源）。模式变了就丢弃缓存，
+  // 下面按当前模式重新算。
+  if (randomNextMusicInfo.info) {
+    if (settingState.setting['player.togglePlayMethod'] == 'random') return randomNextMusicInfo.info
+    randomNextMusicInfo.info = null
+  }
 
   const playMusicInfo = playerState.playMusicInfo
   const playInfo = playerState.playInfo
@@ -742,11 +748,14 @@ export const playNext = async (isAutoToggle = false): Promise<void> => {
 
   if (playerState.playMusicInfo.musicInfo == null) return
 
+  // 同上：缓存的随机下一首只在随机模式下有效，模式已切走就丢弃，继续往下按新模式算。
   if (randomNextMusicInfo.info) {
     const randomInfo = randomNextMusicInfo.info
     randomNextMusicInfo.info = null
-    await handlePlayNext(randomInfo)
-    return
+    if (settingState.setting['player.togglePlayMethod'] == 'random') {
+      await handlePlayNext(randomInfo)
+      return
+    }
   }
 
   const playMusicInfo = playerState.playMusicInfo
@@ -786,8 +795,12 @@ export const playNext = async (isAutoToggle = false): Promise<void> => {
     }
   }
   if (randomNextMusicInfo.info) {
-    await handlePlayNext(randomNextMusicInfo.info)
-    return
+    const randomInfo = randomNextMusicInfo.info
+    randomNextMusicInfo.info = null
+    if (settingState.setting['player.togglePlayMethod'] == 'random') {
+      await handlePlayNext(randomInfo)
+      return
+    }
   }
   let { filteredList, playerIndex } = await filterList({
     listId: currentListId,

@@ -4855,11 +4855,13 @@ RCT_EXPORT_MODULE();
     _currentState = @"idle";
     _currentVolume = 1.0f;
     _currentRate = 1.0f;
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(handleSoundEffectConfigChanged:) name:LXSoundEffectConfigDidChangeNotification object:nil];
   }
   return self;
 }
 
 - (void)dealloc {
+  [[NSNotificationCenter defaultCenter] removeObserver:self name:LXSoundEffectConfigDidChangeNotification object:nil];
   if (_mpv != NULL) mpv_terminate_destroy(_mpv);
 }
 
@@ -4981,6 +4983,47 @@ RCT_EXPORT_MODULE();
   }
 }
 
+// 均衡器 → mpv af 滤镜：用 FFmpeg 的 lavfi equalizer（mpv 自身没有 equalizer 滤镜），
+// 10 段与 App 内置均衡器频点一一对应（31/62/125/250/500/1k/2k/4k/8k/16k Hz），增益夹到 ±12 dB。
+// 未开启或增益全为 0 时返回 nil（不设 af，mpv 原样输出）。
+- (NSString *)mpvEqualizerFilterString {
+  NSDictionary *config = LXCurrentSoundEffectConfig();
+  NSDictionary *eqConfig = [config[@"equalizer"] isKindOfClass:[NSDictionary class]] ? config[@"equalizer"] : nil;
+  if (eqConfig == nil) return nil;
+  if (![eqConfig[@"enabled"] boolValue]) return nil;
+  NSArray<NSNumber *> *gains = [eqConfig[@"gains"] isKindOfClass:[NSArray class]] ? eqConfig[@"gains"] : nil;
+  NSArray<NSNumber *> *frequencies = LXSoundEffectEqualizerFrequencies();
+  if (gains == nil || gains.count != frequencies.count) return nil;
+  NSMutableArray<NSString *> *parts = [NSMutableArray array];
+  BOOL allZero = YES;
+  for (NSUInteger i = 0; i < frequencies.count; i++) {
+    double gain = [[gains objectAtIndex:i] doubleValue];
+    if (gain > 12.0) gain = 12.0;
+    if (gain < -12.0) gain = -12.0;
+    if (gain != 0.0) allZero = NO;
+    [parts addObject:[NSString stringWithFormat:@"lavfi-equalizer=f=%@:t=o:w=1:g=%g", frequencies[i], gain]];
+  }
+  if (allZero) return nil;
+  return [parts componentsJoinedByString:@","];
+}
+
+// 把当前均衡器设置写进已初始化的 mpv 实例（af 属性可热改，播放不中断）。
+// 只在 mpvQueue 上调用；mpv 为空或设置失败只记日志，绝不影响播放。
+- (void)applyMpvEqualizerLocked {
+  if (self.mpv == NULL) return;
+  NSString *filter = [self mpvEqualizerFilterString];
+  const char *value = filter.length > 0 ? [filter UTF8String] : "";
+  int error = mpv_set_property_string(self.mpv, "af", value);
+  if (error < 0) NSLog(@"[MpvPlayer] apply equalizer failed: %s", mpv_error_string(error));
+}
+
+// 均衡器设置变化通知：在 mpvQueue 上重设 af，正在播的歌立即生效。
+- (void)handleSoundEffectConfigChanged:(NSNotification *)notification {
+  dispatch_async(self.mpvQueue, ^{
+    [self applyMpvEqualizerLocked];
+  });
+}
+
 RCT_REMAP_METHOD(openStream, openStream:(NSString *)urlString headers:(NSDictionary *)headers volume:(nonnull NSNumber *)volume rate:(nonnull NSNumber *)rate autoplay:(nonnull NSNumber *)autoplay resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
   dispatch_async(self.mpvQueue, ^{
     [self destroyMpvLocked];
@@ -4998,6 +5041,14 @@ RCT_REMAP_METHOD(openStream, openStream:(NSString *)urlString headers:(NSDiction
     mpv_set_option_string(mpv, "vo", "null");
     mpv_set_option_string(mpv, "audio-display", "no");
     mpv_set_option_string(mpv, "hr-seek", "yes");
+    // 死链 60 秒才报错会让播放器一直转圈：15 秒没动静就直接失败，让上层拿新链接重试。
+    mpv_set_option_string(mpv, "network-timeout", "15");
+    // 不等缓冲填满再起播：链接到手、有一点数据就出声；文件走平台 CDN 下载远快于播放，
+    // 缓冲不会跑空。起播更快，代价是极慢网络下可能轻微卡顿而非干净暂停。
+    mpv_set_option_string(mpv, "cache-pause", "no");
+    // 均衡器：把当前均衡器设置接成 mpv 的 af 滤镜（见下面的 mpvEqualizerFilterString）。
+    NSString *eqFilter = [self mpvEqualizerFilterString];
+    if (eqFilter.length > 0) mpv_set_option_string(mpv, "af", [eqFilter UTF8String]);
     if (![autoplay boolValue]) {
       mpv_set_option_string(mpv, "pause", "yes");
       self.pausedFlag = YES;

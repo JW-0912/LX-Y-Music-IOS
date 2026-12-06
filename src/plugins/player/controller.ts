@@ -4,7 +4,7 @@ import BackgroundTimer from 'react-native-background-timer'
 import { updateMetaData } from './playList'
 import { initUnifiedPlayerEngine, onUnifiedPlayerEvent } from './engine'
 import { getNativeFlacTrackId, setNativeFlacRate, setNativeFlacVolume } from './nativeFlac'
-import { getMpvTrackId, setMpvPlaybackRate, setMpvPlaybackVolume } from './mpvPlayer'
+import { getMpvTrackId, isMpvActive, setMpvPlaybackRate, setMpvPlaybackVolume } from './mpvPlayer'
 import { getPosition, isEmpty, setStop } from './utils'
 import { exitApp } from '@/core/common'
 import { playNext, setMusicUrl } from '@/core/player/player'
@@ -12,6 +12,7 @@ import { setStatusText } from '@/core/player/playStatus'
 import { isActive } from '@/utils/tools'
 import playerState from '@/store/player/state'
 import settingState from '@/store/setting/state'
+import { addPlayHook } from '@/plugins/lyric'
 import { setNowPlayTime } from '@/core/player/progress'
 
 let isInitialized = false
@@ -190,5 +191,29 @@ export const initUnifiedPlayerController = () => {
   })
 
   global.app_event.on('musicToggled', resetRecoveryState)
+
+  // 锁屏歌词逐行刷新（mpv）：歌词时钟每行变化都会触发 onPlay，这里订阅它，
+  // 行变了就把当行歌词写进锁屏副标题（updateMetaData 的 lyric 参数，iOS 上进
+  // NowPlaying 的 singer 字段，force=true 才真写）。playerState.lastLyric
+  // 之前从未被赋值过（这条锁屏歌词路径一直是死的），这里顺手补上。
+  // 只在 iOS + mpv 激活 + 开了「显示蓝牙歌词」设置时做；文本没变不重复写，
+  // 切歌后先清掉上一首的记录，避免两首歌第一行歌词相同被误判为没变。
+  let lastLockLyricSongId = ''
+  let lastLockLyricText = ''
+  void addPlayHook((_line, text) => {
+    if (Platform.OS != 'ios') return
+    if (!isMpvActive()) return
+    if (!settingState.setting['player.isShowBluetoothLyric']) return
+    if (!playerState.musicInfo.id) return
+    if (playerState.musicInfo.id != lastLockLyricSongId) {
+      lastLockLyricSongId = playerState.musicInfo.id
+      lastLockLyricText = ''
+    }
+    if (text == lastLockLyricText) return
+    lastLockLyricText = text
+    playerState.lastLyric = text
+    void updateMetaData(playerState.musicInfo, playerState.isPlay, text, true)
+  })
+
   isInitialized = true
 }
