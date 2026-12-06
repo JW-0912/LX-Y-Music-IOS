@@ -20,6 +20,19 @@ import {
   stopNativeFlacPlayback,
 } from './nativeFlac'
 import { onUnifiedPlayerEvent } from './engine'
+import {
+  getMpvPlaybackDuration,
+  getMpvPlaybackPosition,
+  getMpvPlaybackState,
+  isMpvActive,
+  pauseMpvPlayback,
+  resetMpvPlayback,
+  resumeMpvPlayback,
+  seekMpvPlayback,
+  setMpvPlaybackRate,
+  setMpvPlaybackVolume,
+  stopMpvPlayback,
+} from './mpvPlayer'
 // import { PlayerMusicInfo } from '@/store/modules/player/playInfo'
 
 
@@ -44,11 +57,13 @@ const NativeTrackPlayerModule = NativeModules.TrackPlayerModule as {
 const emptyIdRxp = /\/\/default$/
 const tempIdRxp = /\/\/default$|\/\/default\/\/restorePlay$/
 export const isEmpty = (trackId = global.lx.playerTrackId) => {
+  if (Platform.OS == 'ios' && isMpvActive()) return false
   if (Platform.OS == 'ios' && isNativeFlacActive()) return false
   // console.log(trackId)
   return !trackId || emptyIdRxp.test(trackId)
 }
 export const isTempId = (trackId = global.lx.playerTrackId) => {
+  if (Platform.OS == 'ios' && isMpvActive()) return false
   if (Platform.OS == 'ios' && isNativeFlacActive()) return false
   return !trackId || tempIdRxp.test(trackId)
 }
@@ -196,14 +211,17 @@ export const setResource = (musicInfo: LX.Player.PlayMusic, url: string, duratio
 }
 
 export const setPlay = async() => {
+  if (Platform.OS == 'ios' && isMpvActive()) return resumeMpvPlayback()
   if (Platform.OS == 'ios' && isNativeFlacActive()) return resumeNativeFlacPlayback()
   return TrackPlayer.play()
 }
 export const getPosition = async() => {
+  if (Platform.OS == 'ios' && isMpvActive()) return getMpvPlaybackPosition()
   if (Platform.OS == 'ios' && isNativeFlacActive()) return getNativeFlacPosition()
   return getAccuratePosition()
 }
 export const getDuration = async() => {
+  if (Platform.OS == 'ios' && isMpvActive()) return getMpvPlaybackDuration()
   if (Platform.OS == 'ios' && isNativeFlacActive()) return getNativeFlacDuration()
   if (Platform.OS == 'ios' && typeof NativeTrackPlayerModule?.getDuration == 'function') {
     return NativeTrackPlayerModule.getDuration()
@@ -211,6 +229,10 @@ export const getDuration = async() => {
   return TrackPlayer.getDuration()
 }
 export const setStop = async() => {
+  if (Platform.OS == 'ios' && isMpvActive()) {
+    global.lx.playerTrackId = ''
+    return stopMpvPlayback()
+  }
   if (Platform.OS == 'ios' && isNativeFlacActive()) {
     global.lx.playerTrackId = ''
     return stopNativeFlacPlayback()
@@ -221,19 +243,23 @@ export const setStop = async() => {
 export const setLoop = async(loop: boolean) => TrackPlayer.setRepeatMode(loop ? RepeatMode.Off : RepeatMode.Track)
 
 export const setPause = async() => {
+  if (Platform.OS == 'ios' && isMpvActive()) return pauseMpvPlayback()
   if (Platform.OS == 'ios' && isNativeFlacActive()) return pauseNativeFlacPlayback()
   return TrackPlayer.pause()
 }
 // export const skipToNext = () => TrackPlayer.skipToNext()
 export const setCurrentTime = async(time: number, verify = true) => {
+  if (Platform.OS == 'ios' && isMpvActive()) return seekMpvPlayback(time)
   if (Platform.OS == 'ios' && isNativeFlacActive()) return seekNativeFlacPlayback(time)
   return seekToTime(time, verify)
 }
 export const setVolume = async(num: number) => {
+  if (Platform.OS == 'ios' && isMpvActive()) return setMpvPlaybackVolume(num)
   if (Platform.OS == 'ios' && isNativeFlacActive()) return setNativeFlacVolume(num)
   return TrackPlayer.setVolume(num)
 }
 export const setPlaybackRate = async(num: number) => {
+  if (Platform.OS == 'ios' && isMpvActive()) return setMpvPlaybackRate(num)
   if (Platform.OS == 'ios' && isNativeFlacActive()) return setNativeFlacRate(num)
   return TrackPlayer.setRate(num)
 }
@@ -277,6 +303,7 @@ export const migratePlayerCache = async() => {
 export const destroy = async() => {
   if (global.lx.playerStatus.isIniting || !global.lx.playerStatus.isInitialized) return
   try {
+    if (Platform.OS == 'ios') await resetMpvPlayback().catch(() => {})
     if (Platform.OS == 'ios') await resetNativeFlacPlayback().catch(() => {})
     await destroyTrackPlayerCore()
   } finally {
@@ -340,7 +367,11 @@ export const onStateChange = async(listener: (state: PlayStatus) => void) => {
         break
     }
   })
-  if (Platform.OS == 'ios' && isNativeFlacActive()) {
+  if (Platform.OS == 'ios' && isMpvActive()) {
+    void getMpvPlaybackState().then((state) => {
+      listener(mapNativeFlacPlayStatus(state))
+    }).catch(() => {})
+  } else if (Platform.OS == 'ios' && isNativeFlacActive()) {
     void getNativeFlacState().then((state) => {
       listener(mapNativeFlacPlayStatus(state))
     }).catch(() => {})

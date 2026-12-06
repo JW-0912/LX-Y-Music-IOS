@@ -3,6 +3,7 @@ import { Platform } from 'react-native'
 import { updateOptions, setVolume, setPlaybackRate, migratePlayerCache, destroy as destroyPlayer, getPosition } from './utils'
 import { getCurrentTrack, restoreTrack, updateMetaData } from './playList'
 import { isNativeFlacActive, restoreNativeFlacPlayback, snapshotNativeFlacPlayback } from './nativeFlac'
+import { isMpvActive, restoreMpvPlayback, snapshotMpvPlayback } from './mpvPlayer'
 import { soundEffectController } from './soundEffect'
 import settingState from '@/store/setting/state'
 import playerState from '@/store/player/state'
@@ -62,6 +63,25 @@ let reconfigurePromise = Promise.resolve()
 const reloadConfig = async() => {
   const run = async() => {
     if (global.lx.playerStatus.isIniting || !global.lx.playerStatus.isInitialized) return
+
+    if (Platform.OS == 'ios' && isMpvActive()) {
+      const snapshot = await snapshotMpvPlayback()
+      global.lx.playerStatus.ignoreTrackPlayerLifecycle = true
+      try {
+        await destroyPlayer()
+        await initial(getPlayerConfig())
+        if (snapshot) {
+          await restoreMpvPlayback(snapshot)
+        }
+        if (playerState.musicInfo.id) {
+          const isPlay = snapshot ? !['idle', 'paused', 'stopped'].includes(snapshot.state) : playerState.isPlay
+          void updateMetaData(playerState.musicInfo, isPlay, playerState.lastLyric, true)
+        }
+      } finally {
+        global.lx.playerStatus.ignoreTrackPlayerLifecycle = false
+      }
+      return
+    }
 
     if (Platform.OS == 'ios' && isNativeFlacActive()) {
       const snapshot = await snapshotNativeFlacPlayback()

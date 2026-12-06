@@ -6,6 +6,7 @@ import {
   getNativeFlacPosition,
   isNativeFlacActive,
 } from './nativeFlac'
+import { getMpvPlaybackPosition, isMpvActive } from './mpvPlayer'
 import playerState from '@/store/player/state'
 import { getTimelineDuration } from '@/core/player/timeline'
 import {
@@ -122,9 +123,11 @@ const updateMetaInfo = async(mInfo: LX.Player.MusicInfo, lyric?: string, isPlayi
     album,
     artwork,
     duration: state.prevDuration || 0,
-    elapsedTime: isNativeFlacActive()
-      ? await getNativeFlacPosition().catch(() => 0)
-      : await getAccuratePosition().catch(() => 0),
+    elapsedTime: isMpvActive()
+      ? await getMpvPlaybackPosition().catch(() => 0)
+      : isNativeFlacActive()
+        ? await getNativeFlacPosition().catch(() => 0)
+        : await getAccuratePosition().catch(() => 0),
   }
   await updateCurrentTrackMetadata(metadata)
 }

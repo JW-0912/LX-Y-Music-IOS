@@ -1,9 +1,11 @@
 import TrackPlayer, { State } from 'react-native-track-player'
 import { Platform } from 'react-native'
 import { isNativeFlacActive, getNativeFlacState } from '../nativeFlac'
+import { getMpvPlaybackState, isMpvActive } from '../mpvPlayer'
 import { UnifiedPlayerEventBus } from './EventBus'
 import { createTrackPlayerDriver } from './drivers/trackPlayerDriver'
 import { createNativeFlacDriver } from './drivers/nativeFlacDriver'
+import { createMpvDriver } from './drivers/mpvDriver'
 import type { UnifiedPlaybackState, UnifiedPlayerEvent } from './types'
 
 const bus = new UnifiedPlayerEventBus()
@@ -14,6 +16,7 @@ const shouldIgnoreTrackPlayerLifecycle = () => {
 
 const trackPlayerDriver = createTrackPlayerDriver(bus, shouldIgnoreTrackPlayerLifecycle)
 const nativeFlacDriver = createNativeFlacDriver(bus)
+const mpvDriver = createMpvDriver(bus)
 
 let isInitialized = false
 
@@ -21,6 +24,7 @@ export const initUnifiedPlayerEngine = () => {
   if (isInitialized) return
   trackPlayerDriver.init()
   nativeFlacDriver.init()
+  mpvDriver.init()
   isInitialized = true
 }
 
@@ -31,8 +35,10 @@ export const onUnifiedPlayerEvent = (listener: (event: UnifiedPlayerEvent) => vo
 
 export const getUnifiedPlaybackState = async(): Promise<UnifiedPlaybackState> => {
   initUnifiedPlayerEngine()
-  if (Platform.OS == 'ios' && isNativeFlacActive()) {
-    const state = await getNativeFlacState().catch(() => 'idle' as const)
+  if (Platform.OS == 'ios' && (isMpvActive() || isNativeFlacActive())) {
+    const state = isMpvActive()
+      ? await getMpvPlaybackState().catch(() => 'idle' as const)
+      : await getNativeFlacState().catch(() => 'idle' as const)
     switch (state) {
       case 'loading':
         return 'loading'

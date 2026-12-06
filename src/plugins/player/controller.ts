@@ -4,6 +4,7 @@ import BackgroundTimer from 'react-native-background-timer'
 import { updateMetaData } from './playList'
 import { initUnifiedPlayerEngine, onUnifiedPlayerEvent } from './engine'
 import { getNativeFlacTrackId, setNativeFlacRate, setNativeFlacVolume } from './nativeFlac'
+import { getMpvTrackId, setMpvPlaybackRate, setMpvPlaybackVolume } from './mpvPlayer'
 import { getPosition, isEmpty, setStop } from './utils'
 import { exitApp } from '@/core/common'
 import { playNext, setMusicUrl } from '@/core/player/player'
@@ -126,6 +127,10 @@ export const initUnifiedPlayerController = () => {
               global.lx.playerTrackId = getNativeFlacTrackId()
               void setNativeFlacVolume(settingState.setting['player.volume'])
               void setNativeFlacRate(settingState.setting['player.playbackRate'])
+            } else if (event.driver == 'mpv') {
+              global.lx.playerTrackId = getMpvTrackId()
+              void setMpvPlaybackVolume(settingState.setting['player.volume'])
+              void setMpvPlaybackRate(settingState.setting['player.playbackRate'])
             } else if (Platform.OS == 'ios') {
               void TrackPlayer.setVolume(settingState.setting['player.volume'])
             }
@@ -141,7 +146,7 @@ export const initUnifiedPlayerController = () => {
           case 'stopped':
           case 'idle':
             clearLoadingTimeout()
-            if (event.driver == 'nativeFlac' && event.state != 'paused') global.lx.playerTrackId = ''
+            if ((event.driver == 'nativeFlac' || event.driver == 'mpv') && event.state != 'paused') global.lx.playerTrackId = ''
             global.app_event.playerPause()
             global.app_event.pause()
             break
@@ -159,6 +164,8 @@ export const initUnifiedPlayerController = () => {
         if (global.lx.isPlayedStop) return handleExitApp('Timeout Exit')
         if (Platform.OS == 'ios' && event.driver == 'trackPlayer') {
           void TrackPlayer.setVolume(settingState.setting['player.volume'])
+        } else if (event.driver == 'mpv') {
+          void setMpvPlaybackVolume(settingState.setting['player.volume'])
         }
         if (Platform.OS != 'ios' && event.driver == 'trackPlayer' && isEmpty()) {
           await TrackPlayer.pause()
