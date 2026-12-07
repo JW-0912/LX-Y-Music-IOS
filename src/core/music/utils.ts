@@ -5,6 +5,7 @@ import {
   getMusicUrl as getStoreMusicUrl,
   getPlayerLyric,
   getLyric as getStoreLyric,
+  getUserApiScript,
 } from '@/utils/data'
 import { langS2T, toNewMusicInfo, toOldMusicInfo } from '@/utils'
 import { assertApiSupport } from '@/utils/tools'
@@ -15,6 +16,7 @@ import { removeData } from '@/plugins/storage'
 import { apis } from '@/utils/musicSdk/api-source'
 import { log } from '@/utils/log'
 import { state as userApiState } from '@/store/userApi'
+import { raceUserApiMusicUrl, type ParallelRaceScript } from '@/utils/nativeModules/userApiFallback'
 
 const isEnableUserApiLog = () => global.lx.isEnableUserApiLog
 
@@ -659,6 +661,95 @@ export const getUserDefinedSourceList = (
     .filter(api => /^user_api/.test(api.id) && api.id !== excludeSourceId)
     .map(api => ({ id: api.id, name: api.name }))
     .sort((a, b) => (a.id === currentSource ? 1 : 0) - (b.id === currentSource ? 1 : 0))
+}
+
+export const tryUserDefinedSourceToggle = async ({
+  musicInfo,
+  isRefresh,
+  maxRetry,
+  onToggleSource,
+}: {
+  musicInfo: LX.Music.MusicInfoOnline
+  isRefresh: boolean
+  maxRetry: number
+  onToggleSource: (musicInfo?: LX.Music.MusicInfoOnline) => void
+}): Promise<{
+  url: string
+  musicInfo: LX.Music.MusicInfoOnline
+  quality: LX.Quality
+  isFromCache: boolean
+}> => {
+  const sourceList = getUserDefinedSourceList(musicInfo.source)
+  const preferredQuality = settingState.setting['player.playQuality']
+  const platformSdk = (musicSdk as any)[musicInfo.source]
+
+  console.log('[播放策略] [切换音源] ========== 开始切换插件 ==========')
+  console.log('[播放策略] [切换音源] 当前平台:', musicInfo.source, '| 当前API源:', settingState.setting['common.apiSource'])
+  console.log('[播放策略] [切换音源] 可用插件列表:', sourceList.map(s => `${s.name}(${s.id})`).join(', ') || '无')
+  console.log('[播放策略] [切换音源] 最大尝试次数:', maxRetry)
+
+  // 该平台没有 getMusicUrl（例如汽水 qs 走跨平台匹配播放），换源无从下手，直接失败，
+  // 避免把 maxRetry 全部浪费在必然抛异常的调用上。
+  if (!platformSdk?.getMusicUrl) {
+    console.log('[播放策略] [切换音源] 当前平台不支持 getMusicUrl，放弃换源:', musicInfo.source)
+    throw new Error(global.i18n.t('toggle_source_failed'))
+  }
+
+  // 并行抢：全部已导入音源各跑一个独立的 JS 沙箱实例，同时取链，谁先返回可用链接就用谁。
+  // 原生单脚本沙箱一次只能跑一个脚本，挨个切脚本试是串行的根源；这里用应用自带的
+  // 纯 JS 备用沙箱（UserApiFallbackRuntime）给每个音源各起一个独立实例并行跑，
+  // 不动原生沙箱、不改当前已加载脚本、不碰 common.apiSource，抢完即销毁。
+  // 超时放宽到 25 秒：万象单次取链实测 6-15 秒，8 秒一刀切会把慢音源误判失败。
+  // 单条音源失败不弹换源提示，等这一轮全部出结果（或超时）再说。
+  const RACE_TIMEOUT_MS = 25_000
+  const candidates = sourceList.slice(0, maxRetry)
+  if (!candidates.length) {
+    console.log('[播放策略] [切换音源] 没有可用的自定义音源')
+    throw new Error(global.i18n.t('toggle_source_failed'))
+  }
+  if (global.lx.isPlayedStop) throw new Error(global.i18n.t('toggle_source_failed'))
+
+  const scripts: ParallelRaceScript[] = []
+  for (const source of candidates) {
+    try {
+      const scriptText = await getUserApiScript(source.id)
+      if (!scriptText) continue
+      const info = userApiState.list.find(api => api.id === source.id)
+      scripts.push({
+        id: source.id,
+        name: source.name,
+        description: info?.description ?? '',
+        version: info?.version ?? '',
+        author: info?.author ?? '',
+        homepage: info?.homepage ?? '',
+        script: scriptText,
+      })
+    } catch (err: any) {
+      console.log(`[播放策略] [切换音源]   读音源 "${source.name}" 脚本失败: ${err?.message || err}`)
+    }
+  }
+  if (!scripts.length) throw new Error(global.i18n.t('toggle_source_failed'))
+
+  console.log(`[播放策略] [切换音源] 并行抢链: ${scripts.map(s => s.name).join(' / ')}，超时 ${RACE_TIMEOUT_MS / 1000} 秒`)
+  const raceResult = await raceUserApiMusicUrl(
+    scripts,
+    { source: musicInfo.source, type: preferredQuality, musicInfo: toOldMusicInfo(musicInfo) },
+    { timeoutMs: RACE_TIMEOUT_MS },
+  )
+  if (raceResult?.url) {
+    if (global.lx.isPlayedStop) throw new Error(global.i18n.t('toggle_source_failed'))
+    console.log('[播放策略] [切换音源] ========== 并行抢链成功! ==========')
+    console.log(`[播放策略] [切换音源] 胜出音源: "${raceResult.apiSourceName}" (${raceResult.apiSourceId})`)
+    onToggleSource(musicInfo)
+    return {
+      url: raceResult.url,
+      musicInfo,
+      quality: preferredQuality,
+      isFromCache: false,
+    }
+  }
+  console.log('[播放策略] [切换音源] ========== 所有音源并行抢链均失败 ==========')
+  throw new Error(global.i18n.t('toggle_source_failed'))
 }
 
 /**

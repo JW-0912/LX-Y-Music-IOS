@@ -1,5 +1,7 @@
 import { aesEncryptSync, AES_MODE, rsaEncryptSync, RSA_PADDING } from '@/utils/nativeModules/crypto'
 import { stringMd5 } from 'react-native-quick-md5'
+import BackgroundTimer from 'react-native-background-timer'
+import { fetchData } from '@/core/init/userApi/request'
 
 type ApiAction = 'init' | 'request' | 'cancelRequest' | 'response' | 'showUpdateAlert' | 'log'
 
@@ -516,4 +518,149 @@ export const onFallbackScriptAction = (handler: Listener) => {
 export const destroyFallbackUserApi = () => {
   runtime?.destroy()
   runtime = null
+}
+
+// ---------- 并行取链：多个音源各跑一个独立沙箱，同时抢，谁先回来用谁 ----------
+// 背景：原生单脚本沙箱一次只能跑一个脚本（loadScript 会销毁旧上下文），
+// 挨个切脚本试是串行的根源。UserApiFallbackRuntime 是应用自带的纯 JS 沙箱，
+// 每个实例自带请求队列、回调表和定时器表，互不干扰；给每个音源各起一个实例，
+// 就能真正并行跑多个脚本的 musicUrl，不动原生沙箱、不改当前已加载脚本、
+// 不碰 common.apiSource，抢完即销毁。单条音源失败只影响自己那条腿。
+// 事件路由：沙箱里脚本的 lx.request 由这里统一接手做 fetchData，响应按
+// requestKey 广播回所有实例——不是自己的 key 的实例会静默忽略
+// （handleNativeResponse 查不到就直接 return），所以不会串台。
+// musicUrl 的结果同样按调用方生成的 requestKey 认领。
+export interface ParallelRaceScript {
+  id: string
+  name: string
+  description: string
+  version: string
+  author: string
+  homepage: string
+  script: string
+}
+
+export interface ParallelRaceResult {
+  url: string
+  type: LX.Quality
+  apiSourceId: string
+  apiSourceName: string
+}
+
+export const raceUserApiMusicUrl = async (
+  scripts: ParallelRaceScript[],
+  params: { source: LX.Source; type: LX.Quality; musicInfo: LX.Music.MusicInfo },
+  options?: { timeoutMs?: number },
+): Promise<ParallelRaceResult | null> => {
+  const timeoutMs = options?.timeoutMs ?? 25_000
+  if (!scripts.length) return null
+
+  const runtimes = scripts.map((script) => {
+    const runtime = new UserApiFallbackRuntime({
+      id: script.id,
+      name: script.name,
+      description: script.description,
+      version: script.version,
+      author: script.author,
+      homepage: script.homepage,
+      script: script.script,
+    })
+    return { script, runtime }
+  })
+  // musicUrl 请求的 requestKey（调用方生成）→ 归属的音源；腿失败就删一条，删空=全失败。
+  const raceLegs = new Map<string, { script: ParallelRaceScript; runtime: UserApiFallbackRuntime }>()
+  const inFlightFetches = new Map<string, { request: Promise<any>; abort: () => void }>()
+  let finished = false
+  let resolveRace: (result: ParallelRaceResult | null) => void = () => {}
+  const racePromise = new Promise<ParallelRaceResult | null>((resolve) => { resolveRace = resolve })
+
+  const finish = (result: ParallelRaceResult | null) => {
+    if (finished) return
+    finished = true
+    resolveRace(result)
+  }
+
+  const unsubscribe = onFallbackScriptAction((event) => {
+    if (finished) return
+    switch (event.action) {
+      case 'request': {
+        // 某个沙箱里的脚本要发 HTTP 请求：替它跑，响应广播回所有实例认领。
+        const { requestKey, url, options: reqOptions } = event.data ?? {}
+        if (typeof url != 'string' || !url) return
+        if (inFlightFetches.has(requestKey)) return
+        const req = fetchData(url, reqOptions ?? {})
+        inFlightFetches.set(requestKey, req)
+        req.request
+          .then((response) => {
+            for (const { runtime } of runtimes) {
+              runtime.sendAction('response', { requestKey, error: null, response })
+            }
+          })
+          .catch((err: any) => {
+            for (const { runtime } of runtimes) {
+              runtime.sendAction('response', { requestKey, error: err?.message ?? 'request failed', response: null })
+            }
+          })
+          .finally(() => {
+            inFlightFetches.delete(requestKey)
+          })
+        break
+      }
+      case 'cancelRequest': {
+        const target = inFlightFetches.get(event.data)
+        if (target) target.abort()
+        break
+      }
+      case 'response': {
+        // 某条腿的 musicUrl 回来了（requestKey 是调用方生成的，唯一认领）。
+        const { requestKey, status, result } = event.data ?? {}
+        const owner = raceLegs.get(requestKey)
+        if (!owner) return
+        if (!status || !result?.data?.url) {
+          // 这条腿失败了：不吭声，等其它腿；全部腿都失败由这里收尾。
+          raceLegs.delete(requestKey)
+          if (raceLegs.size === 0) finish(null)
+          return
+        }
+        finish({
+          url: result.data.url,
+          type: result.data.type ?? params.type,
+          apiSourceId: owner.script.id,
+          apiSourceName: owner.script.name,
+        })
+        break
+      }
+      default:
+        break
+    }
+  })
+
+  try {
+    // 先把所有脚本跑起来（同步执行；初始化失败的腿后面会直接报失败，不阻塞其它腿）。
+    for (const { runtime } of runtimes) runtime.execute()
+    // 再同时向所有腿发 musicUrl 请求。
+    for (const { script, runtime } of runtimes) {
+      const requestKey = `race__${Math.random().toString().slice(2)}`
+      raceLegs.set(requestKey, { script, runtime })
+      runtime.sendAction('request', {
+        requestKey,
+        data: {
+          source: params.source,
+          action: 'musicUrl',
+          info: {
+            type: params.type,
+            musicInfo: params.musicInfo,
+          },
+        },
+      })
+    }
+    const timeoutHandle = BackgroundTimer.setTimeout(() => finish(null), timeoutMs)
+    const result = await racePromise
+    BackgroundTimer.clearTimeout(timeoutHandle)
+    return result
+  } finally {
+    unsubscribe()
+    for (const { runtime } of runtimes) runtime.destroy()
+    for (const req of inFlightFetches.values()) req.abort()
+  }
 }

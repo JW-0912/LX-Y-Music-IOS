@@ -3,9 +3,11 @@ import { Platform } from 'react-native'
 import settingState from '@/store/setting/state'
 import {
   getNativeFlacDuration,
+  getNativeFlacPosition,
   isNativeFlacActive,
 } from './nativeFlac'
 import { getPositionStamped, elapsedSnapshotFields } from './utils'
+import { getMpvPlaybackPosition, isMpvActive } from './mpvPlayer'
 import playerState from '@/store/player/state'
 import { getTimelineDuration } from '@/core/player/timeline'
 import {
@@ -140,8 +142,12 @@ const updateMetaInfo = async(mInfo: LX.Player.MusicInfo, lyric?: string, isPlayi
     album,
     artwork,
     duration: state.prevDuration || 0,
-    elapsedTime: stamped?.position ?? 0,
-    ...(stamped ? elapsedSnapshotFields(stamped) : {}),
+    elapsedTime: isMpvActive()
+      ? await getMpvPlaybackPosition().catch(() => 0)
+      : isNativeFlacActive()
+        ? await getNativeFlacPosition().catch(() => 0)
+        : stamped?.position ?? 0,
+    ...(isMpvActive() ? {} : stamped ? elapsedSnapshotFields(stamped) : {}),
     ...(Platform.OS == 'ios'
       ? { playbackRate: isPlaying ? settingState.setting['player.playbackRate'] : 0 }
       : {}),

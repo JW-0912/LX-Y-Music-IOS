@@ -13,6 +13,12 @@ import {
   invalidateTrackMetadata,
   loadTrackPlayerResource,
 } from '../trackPlayerCore'
+import {
+  getMpvTrackId,
+  resetMpvPlayback,
+  shouldUseMpvPlayer,
+  startMpvPlayback,
+} from '../mpvPlayer'
 
 const resolveShouldAutoStart = (currentTrackIndex: number | null) => {
   if (currentTrackIndex != null) return true
@@ -39,7 +45,41 @@ export const loadPlaybackResource = async({
   const currentTrackIndex = await TrackPlayer.getCurrentTrack()
   const shouldAutoStart = resolveShouldAutoStart(currentTrackIndex)
 
-  if (Platform.OS == 'ios' && await shouldUseNativeFlacPlayer(musicInfo, url, quality)) {
+  const useNativeFlac = Platform.OS == 'ios' && await shouldUseNativeFlacPlayer(musicInfo, url, quality)
+
+  const useMpv = Platform.OS == 'ios' && await shouldUseMpvPlayer(musicInfo, url, quality)
+
+  if (useMpv) {
+    global.lx.playerStatus.ignoreTrackPlayerLifecycle = true
+    try {
+      await TrackPlayer.reset().catch(async() => {
+        await TrackPlayer.stop().catch(() => {})
+      })
+      clearTracks()
+      const playbackInfo = await startMpvPlayback(musicInfo, url, time, shouldAutoStart, quality ?? null)
+      global.lx.playerTrackId = getMpvTrackId()
+      ensureCurrentTrackMetadata({
+        title: ('progress' in musicInfo ? musicInfo.metadata.musicInfo.name : musicInfo.name) ?? 'Unknow',
+        artist: ('progress' in musicInfo ? musicInfo.metadata.musicInfo.singer : musicInfo.singer) ?? 'Unknow',
+        album: ('progress' in musicInfo ? musicInfo.metadata.musicInfo.meta.albumName : musicInfo.meta.albumName) ?? undefined,
+        artwork: 'progress' in musicInfo
+          ? (typeof musicInfo.metadata.musicInfo.meta.picUrl == 'string' ? musicInfo.metadata.musicInfo.meta.picUrl : undefined)
+          : (typeof musicInfo.meta.picUrl == 'string' ? musicInfo.meta.picUrl : undefined),
+        duration: playbackInfo.duration,
+        elapsedTime: playbackInfo.position,
+      })
+      return
+    } catch (err) {
+      const errMsg = String((err as any)?.message ?? err)
+      toast(`mpv 启动失败→回退 TrackPlayer：${errMsg}`, 'long')
+      console.warn('[mpv] mpv 播放失败，回退到 TrackPlayer:', err)
+      await resetMpvPlayback().catch(() => {})
+    } finally {
+      global.lx.playerStatus.ignoreTrackPlayerLifecycle = false
+    }
+  }
+
+  if (useNativeFlac) {
     global.lx.playerStatus.ignoreTrackPlayerLifecycle = true
     global.lx.playerStatus.ignoreTrackPlayerLifecycleAtMs = Date.now()
     try {
@@ -78,6 +118,7 @@ export const loadPlaybackResource = async({
   }
 
   if (Platform.OS == 'ios') {
+    await resetMpvPlayback().catch(() => {})
     await resetNativeFlacPlayback().catch(() => {})
   }
 

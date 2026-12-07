@@ -4,6 +4,7 @@ import BackgroundTimer from 'react-native-background-timer'
 import { updateMetaData } from './playList'
 import { initUnifiedPlayerEngine, onUnifiedPlayerEvent } from './engine'
 import { getNativeFlacTrackId, setNativeFlacRate, setNativeFlacVolume } from './nativeFlac'
+import { getMpvTrackId, isMpvActive, setMpvPlaybackRate, setMpvPlaybackVolume } from './mpvPlayer'
 import { getPositionStamped, elapsedSnapshotFields, isEmpty, setStop } from './utils'
 import { exitApp } from '@/core/common'
 import { isGettingUrlIdGateActive, playNext, setMusicUrl } from '@/core/player/player'
@@ -14,6 +15,7 @@ import settingState from '@/store/setting/state'
 import { pauseNowPlaying, playNowPlaying, reportNowPlayingBridgeFailure } from '@/utils/nativeModules/nowPlaying'
 import { startPreload, stopPreload } from '@/core/player/preload'
 import { savePlayInfo } from '@/utils/data'
+import { addPlayHook } from '@/plugins/lyric'
 
 let isInitialized = false
 
@@ -169,6 +171,10 @@ export const initUnifiedPlayerController = () => {
               void setNativeFlacVolume(settingState.setting['player.volume'])
               void setNativeFlacRate(settingState.setting['player.playbackRate'])
               void getPositionStamped().then(async(stamped) => playNowPlaying({ elapsedTime: stamped.position, ...elapsedSnapshotFields(stamped), playbackRate: settingState.setting['player.playbackRate'] }).catch((error) => { reportNowPlayingBridgeFailure('playNowPlaying(nativeFlac)', error) }))
+            } else if (event.driver == 'mpv') {
+              global.lx.playerTrackId = getMpvTrackId()
+              void setMpvPlaybackVolume(settingState.setting['player.volume'])
+              void setMpvPlaybackRate(settingState.setting['player.playbackRate'])
             } else if (Platform.OS == 'ios') {
               void TrackPlayer.setVolume(settingState.setting['player.volume'])
             }
@@ -185,7 +191,7 @@ export const initUnifiedPlayerController = () => {
           case 'stopped':
           case 'idle':
             clearLoadingTimeout()
-            if (event.driver == 'nativeFlac' && event.state != 'paused') global.lx.playerTrackId = ''
+            if ((event.driver == 'nativeFlac' || event.driver == 'mpv') && event.state != 'paused') global.lx.playerTrackId = ''
             global.app_event.playerPause()
             if (event.driver == 'nativeFlac') void getPositionStamped().then(async(stamped) => pauseNowPlaying({ elapsedTime: stamped.position, ...elapsedSnapshotFields(stamped) }).catch((error) => { reportNowPlayingBridgeFailure('pauseNowPlaying(nativeFlac)', error) }))
             global.app_event.pause()
@@ -205,6 +211,8 @@ export const initUnifiedPlayerController = () => {
         if (global.lx.isPlayedStop) return handleExitApp('Timeout Exit')
         if (Platform.OS == 'ios' && event.driver == 'trackPlayer') {
           void TrackPlayer.setVolume(settingState.setting['player.volume'])
+        } else if (event.driver == 'mpv') {
+          void setMpvPlaybackVolume(settingState.setting['player.volume'])
         }
         if (Platform.OS != 'ios' && event.driver == 'trackPlayer' && isEmpty()) {
           stopPreload()
@@ -234,5 +242,29 @@ export const initUnifiedPlayerController = () => {
     resetRecoveryState()
     startPreload()
   })
+
+  // 锁屏歌词逐行刷新（mpv）：歌词时钟每行变化都会触发 onPlay，这里订阅它，
+  // 行变了就把当行歌词写进锁屏副标题（updateMetaData 的 lyric 参数，iOS 上进
+  // NowPlaying 的 singer 字段，force=true 才真写）。playerState.lastLyric
+  // 之前从未被赋值过（这条锁屏歌词路径一直是死的），这里顺手补上。
+  // 只在 iOS + mpv 激活 + 开了「显示蓝牙歌词」设置时做；文本没变不重复写，
+  // 切歌后先清掉上一首的记录，避免两首歌第一行歌词相同被误判为没变。
+  let lastLockLyricSongId = ''
+  let lastLockLyricText = ''
+  void addPlayHook((_line, text) => {
+    if (Platform.OS != 'ios') return
+    if (!isMpvActive()) return
+    if (!settingState.setting['player.isShowBluetoothLyric']) return
+    if (!playerState.musicInfo.id) return
+    if (playerState.musicInfo.id != lastLockLyricSongId) {
+      lastLockLyricSongId = playerState.musicInfo.id
+      lastLockLyricText = ''
+    }
+    if (text == lastLockLyricText) return
+    lastLockLyricText = text
+    playerState.lastLyric = text
+    void updateMetaData(playerState.musicInfo, playerState.isPlay, text, true)
+  })
+
   isInitialized = true
 }

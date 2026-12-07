@@ -9,6 +9,13 @@ import {
   onNativeFlacPlayerEvent,
 } from './nativeFlac'
 import { getUnifiedPlaybackState, onUnifiedPlayerEvent } from './engine'
+import { Platform } from 'react-native'
+import {
+  getMpvPlaybackBufferedPosition,
+  getMpvPlaybackDuration,
+  isMpvActive,
+  onMpvPlayerEvent,
+} from './mpvPlayer'
 
 /** Get current playback state and subsequent updatates  */
 export const usePlaybackState = () => {
@@ -232,19 +239,34 @@ export function useBufferProgress() {
       duration = 0
       if (!isUnmounted) setProgress(0)
     }
-    const updateBuffer = async() => {
-      const buffered = await (isNativeFlacActive()
-        ? Promise.all([
+    // mpv 播放时 TrackPlayer 没有在播，缓冲位置改从 mpv 取（原生已有 getBufferedPosition）。
+    const getBuffered = async(): Promise<{ buffered: number, duration: number }> => {
+      if (Platform.OS == 'ios' && isMpvActive()) {
+        const [buffered, mpvDuration] = await Promise.all([
+          getMpvPlaybackBufferedPosition().catch(() => 0),
+          getMpvPlaybackDuration().catch(() => 0),
+        ])
+        return { buffered, duration: mpvDuration }
+      }
+      if (isNativeFlacActive()) {
+        const [buffered, _duration] = await Promise.all([
           getNativeFlacBufferedPosition(),
           duration ? Promise.resolve(duration) : getNativeFlacDuration(),
-        ]).then(([buffered, _duration]) => {
-          duration = _duration
-          return buffered
-        })
-        : (duration ? TrackPlayer.getBufferedPosition() : Promise.all([TrackPlayer.getBufferedPosition(), TrackPlayer.getDuration()]).then(([buffered, _duration]) => {
+        ])
+        return { buffered, duration: _duration }
+      }
+      const buffered = await (duration
+        ? TrackPlayer.getBufferedPosition()
+        : Promise.all([TrackPlayer.getBufferedPosition(), TrackPlayer.getDuration()]).then(([buffered, _duration]) => {
             duration = _duration
             return buffered
-          })))
+          }))
+      return { buffered, duration }
+    }
+    const updateBuffer = async() => {
+      const info = await getBuffered().catch(() => ({ buffered: 0, duration: 0 }))
+      const buffered = info.buffered
+      if (info.duration > 0) duration = info.duration
       // console.log('updateBuffer', buffered, duration, buffered > 0, buffered == duration)
       // After the asynchronous code is executed, if the component has been uninstalled, do not update the status
       if (buffered > 0 && buffered == duration) {
@@ -332,8 +354,24 @@ export function useBufferProgress() {
       }
     })
 
+    // mpv 播放时 TrackPlayer 不会发出 Buffering 事件，改听 mpv 自己的状态事件驱动轮询。
+    const removeMpvListener = onMpvPlayerEvent((event) => {
+      if (Platform.OS != 'ios') return
+      if (event.type == 'state') {
+        if (event.state == 'buffering' || event.state == 'playing') {
+          if (!interval) startItv()
+        }
+      } else if (event.type == 'ended' || event.type == 'error') {
+        clearItv()
+        preBuffered = 0
+        duration = 0
+        setProgress(0)
+      }
+    })
+
     void updateBuffer()
     if (isNativeFlacActive()) void updateBuffer()
+    if (Platform.OS == 'ios' && isMpvActive()) { pollWanted = true; startItv() }
     void TrackPlayer.getState().then((state) => {
       if (!isNativeFlacActive() && state == State.Buffering) {
         pollWanted = true
@@ -360,6 +398,7 @@ export function useBufferProgress() {
       appStateSub.remove()
       sub.remove()
       removeNativeFlacListener()
+      removeMpvListener()
       clearItv()
     }
   }, [])

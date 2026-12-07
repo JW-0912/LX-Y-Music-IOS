@@ -35,6 +35,13 @@
 #define LX_HAS_LIBFLAC 0
 #endif
 
+#if __has_include(<Libmpv/client.h>)
+#import <Libmpv/client.h>
+#define LX_HAS_LIBMPV 1
+#else
+#define LX_HAS_LIBMPV 0
+#endif
+
 static NSData *LXBase64Decode(NSString *value) {
   if (value == nil) return [NSData data];
   return [[NSData alloc] initWithBase64EncodedString:value options:NSDataBase64DecodingIgnoreUnknownCharacters] ?: [NSData data];
@@ -7367,3 +7374,407 @@ static void LXDisableMetalPerformanceHudDiagnostic(void) {
 
 
 
+#if LX_HAS_LIBMPV
+@interface MpvPlayerModule : RCTEventEmitter<RCTBridgeModule>
+@property (nonatomic, strong) dispatch_queue_t mpvQueue;
+@property (nonatomic, strong) dispatch_queue_t mpvEventQueue;
+@property (nonatomic, assign) mpv_handle *mpv;
+@property (nonatomic, copy) NSString *currentState;
+@property (nonatomic, copy) NSString *currentURL;
+@property (nonatomic, assign) BOOL hasListeners;
+@property (nonatomic, assign) BOOL fileLoaded;
+@property (nonatomic, assign) BOOL pausedFlag;
+@property (nonatomic, assign) BOOL cacheBuffering;
+@property (nonatomic, assign) double lastKnownPosition;
+@property (nonatomic, assign) double lastKnownDuration;
+@property (nonatomic, assign) float currentVolume;
+@property (nonatomic, assign) float currentRate;
+@property (nonatomic, copy) NSString *lastEmittedState;
+@end
+
+@implementation MpvPlayerModule
+
+RCT_EXPORT_MODULE();
+
++ (BOOL)requiresMainQueueSetup {
+  return YES;
+}
+
+- (instancetype)init {
+  self = [super init];
+  if (self != nil) {
+    _mpvQueue = dispatch_queue_create("cn.toside.music.mobile.mpv", DISPATCH_QUEUE_SERIAL);
+    _mpvEventQueue = dispatch_queue_create("cn.toside.music.mobile.mpv.events", DISPATCH_QUEUE_SERIAL);
+    _currentState = @"idle";
+    _currentVolume = 1.0f;
+    _currentRate = 1.0f;
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(handleSoundEffectConfigChanged:) name:LXSoundEffectConfigDidChangeNotification object:nil];
+  }
+  return self;
+}
+
+- (void)dealloc {
+  [[NSNotificationCenter defaultCenter] removeObserver:self name:LXSoundEffectConfigDidChangeNotification object:nil];
+  if (_mpv != NULL) mpv_terminate_destroy(_mpv);
+}
+
+- (NSArray<NSString *> *)supportedEvents {
+  return @[@"mpv-player-event"];
+}
+
+- (void)startObserving {
+  self.hasListeners = YES;
+}
+
+- (void)stopObserving {
+  self.hasListeners = NO;
+}
+
+- (void)sendMpvEvent:(NSDictionary *)body {
+  if (!self.hasListeners) return;
+  [self sendEventWithName:@"mpv-player-event" body:body];
+}
+
+- (NSString *)computedMpvState {
+  if (!self.fileLoaded) return @"loading";
+  if (self.cacheBuffering) return @"buffering";
+  if (self.pausedFlag) return @"paused";
+  return @"playing";
+}
+
+- (void)emitComputedState {
+  NSString *state = [self computedMpvState];
+  if ([state isEqualToString:self.lastEmittedState]) return;
+  self.lastEmittedState = state;
+  self.currentState = state;
+  [self sendMpvEvent:@{@"type": @"state", @"state": state,
+    @"position": @(self.lastKnownPosition), @"duration": @(self.lastKnownDuration)}];
+}
+
+- (void)destroyMpvLocked {
+  if (self.mpv != NULL) {
+    mpv_handle *handle = self.mpv;
+    self.mpv = NULL;
+    mpv_terminate_destroy(handle);
+  }
+  self.fileLoaded = NO;
+  self.pausedFlag = NO;
+  self.cacheBuffering = NO;
+  self.currentURL = nil;
+}
+
+- (void)runMpvEventLoop:(mpv_handle *)handle {
+  while (YES) {
+    mpv_event *event = mpv_wait_event(handle, -1);
+    if (event == NULL) break;
+    if (event->event_id == MPV_EVENT_SHUTDOWN) break;
+    [self handleMpvEvent:event];
+  }
+}
+
+- (void)handleMpvEvent:(mpv_event *)event {
+  switch (event->event_id) {
+    case MPV_EVENT_START_FILE: {
+      self.fileLoaded = NO;
+      self.lastEmittedState = nil;
+      self.currentState = @"loading";
+      [self sendMpvEvent:@{@"type": @"state", @"state": @"loading",
+        @"position": @(self.lastKnownPosition), @"duration": @(self.lastKnownDuration)}];
+      break;
+    }
+    case MPV_EVENT_FILE_LOADED: {
+      self.fileLoaded = YES;
+      [self emitComputedState];
+      break;
+    }
+    case MPV_EVENT_PLAYBACK_RESTART: {
+      [self emitComputedState];
+      break;
+    }
+    case MPV_EVENT_END_FILE: {
+      mpv_event_end_file *ef = (mpv_event_end_file *)event->data;
+      self.fileLoaded = NO;
+      if (ef->reason == MPV_END_FILE_REASON_EOF) {
+        self.lastEmittedState = nil;
+        self.currentState = @"stopped";
+        [self sendMpvEvent:@{@"type": @"ended", @"state": @"stopped",
+          @"position": @(self.lastKnownPosition), @"duration": @(self.lastKnownDuration), @"success": @YES}];
+      } else if (ef->reason == MPV_END_FILE_REASON_ERROR) {
+        NSString *message = ef->error ? [NSString stringWithUTF8String:mpv_error_string(ef->error)] : @"mpv playback error";
+        self.lastEmittedState = nil;
+        self.currentState = @"paused";
+        [self sendMpvEvent:@{@"type": @"error", @"message": message, @"state": @"paused",
+          @"position": @(self.lastKnownPosition), @"duration": @(self.lastKnownDuration)}];
+      } else {
+        self.lastEmittedState = nil;
+        self.currentState = @"stopped";
+        [self sendMpvEvent:@{@"type": @"state", @"state": @"stopped",
+          @"position": @(self.lastKnownPosition), @"duration": @(self.lastKnownDuration)}];
+      }
+      break;
+    }
+    case MPV_EVENT_PROPERTY_CHANGE: {
+      mpv_event_property *prop = (mpv_event_property *)event->data;
+      if (prop->name == NULL) break;
+      if (strcmp(prop->name, "time-pos") == 0 && prop->format == MPV_FORMAT_DOUBLE) {
+        double value = *(double *)prop->data;
+        if (value >= 0) self.lastKnownPosition = value;
+      } else if (strcmp(prop->name, "duration") == 0 && prop->format == MPV_FORMAT_DOUBLE) {
+        double value = *(double *)prop->data;
+        if (value > 0) self.lastKnownDuration = value;
+      } else if (strcmp(prop->name, "pause") == 0 && prop->format == MPV_FORMAT_FLAG) {
+        self.pausedFlag = *(int *)prop->data ? YES : NO;
+        [self emitComputedState];
+      } else if (strcmp(prop->name, "paused-for-cache") == 0 && prop->format == MPV_FORMAT_FLAG) {
+        self.cacheBuffering = *(int *)prop->data ? YES : NO;
+        [self emitComputedState];
+      }
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+// 均衡器 → mpv af 滤镜：用 FFmpeg 的 lavfi equalizer（mpv 自身没有 equalizer 滤镜），
+// 10 段与 App 内置均衡器频点一一对应（31/62/125/250/500/1k/2k/4k/8k/16k Hz），增益夹到 ±12 dB。
+// 未开启或增益全为 0 时返回 nil（不设 af，mpv 原样输出）。
+- (NSString *)mpvEqualizerFilterString {
+  NSDictionary *config = LXCurrentSoundEffectConfig();
+  NSDictionary *eqConfig = [config[@"equalizer"] isKindOfClass:[NSDictionary class]] ? config[@"equalizer"] : nil;
+  if (eqConfig == nil) return nil;
+  if (![eqConfig[@"enabled"] boolValue]) return nil;
+  NSArray<NSNumber *> *gains = [eqConfig[@"gains"] isKindOfClass:[NSArray class]] ? eqConfig[@"gains"] : nil;
+  NSArray<NSNumber *> *frequencies = LXSoundEffectEqualizerFrequencies();
+  if (gains == nil || gains.count != frequencies.count) return nil;
+  NSMutableArray<NSString *> *parts = [NSMutableArray array];
+  BOOL allZero = YES;
+  for (NSUInteger i = 0; i < frequencies.count; i++) {
+    double gain = [[gains objectAtIndex:i] doubleValue];
+    if (gain > 12.0) gain = 12.0;
+    if (gain < -12.0) gain = -12.0;
+    if (gain != 0.0) allZero = NO;
+    [parts addObject:[NSString stringWithFormat:@"lavfi-equalizer=f=%@:t=o:w=1:g=%g", frequencies[i], gain]];
+  }
+  if (allZero) return nil;
+  return [parts componentsJoinedByString:@","];
+}
+
+// 把当前均衡器设置写进已初始化的 mpv 实例（af 属性可热改，播放不中断）。
+// 只在 mpvQueue 上调用；mpv 为空或设置失败只记日志，绝不影响播放。
+- (void)applyMpvEqualizerLocked {
+  if (self.mpv == NULL) return;
+  NSString *filter = [self mpvEqualizerFilterString];
+  const char *value = filter.length > 0 ? [filter UTF8String] : "";
+  int error = mpv_set_property_string(self.mpv, "af", value);
+  if (error < 0) NSLog(@"[MpvPlayer] apply equalizer failed: %s", mpv_error_string(error));
+}
+
+// 均衡器设置变化通知：在 mpvQueue 上重设 af，正在播的歌立即生效。
+- (void)handleSoundEffectConfigChanged:(NSNotification *)notification {
+  dispatch_async(self.mpvQueue, ^{
+    [self applyMpvEqualizerLocked];
+  });
+}
+
+RCT_REMAP_METHOD(openStream, openStream:(NSString *)urlString headers:(NSDictionary *)headers volume:(nonnull NSNumber *)volume rate:(nonnull NSNumber *)rate autoplay:(nonnull NSNumber *)autoplay resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
+  dispatch_async(self.mpvQueue, ^{
+    [self destroyMpvLocked];
+    self.lastKnownPosition = 0;
+    self.lastKnownDuration = 0;
+    self.lastEmittedState = nil;
+    self.currentState = @"loading";
+
+    mpv_handle *mpv = mpv_create();
+    if (mpv == NULL) {
+      self.currentState = @"idle";
+      reject(@"mpv_create_failed", @"Failed to create mpv handle", nil);
+      return;
+    }
+    mpv_set_option_string(mpv, "vo", "null");
+    mpv_set_option_string(mpv, "audio-display", "no");
+    mpv_set_option_string(mpv, "hr-seek", "yes");
+    // 死链 60 秒才报错会让播放器一直转圈：15 秒没动静就直接失败，让上层拿新链接重试。
+    mpv_set_option_string(mpv, "network-timeout", "15");
+    // 不等缓冲填满再起播：链接到手、有一点数据就出声；文件走平台 CDN 下载远快于播放，
+    // 缓冲不会跑空。起播更快，代价是极慢网络下可能轻微卡顿而非干净暂停。
+    mpv_set_option_string(mpv, "cache-pause", "no");
+    // 均衡器：把当前均衡器设置接成 mpv 的 af 滤镜（见下面的 mpvEqualizerFilterString）。
+    NSString *eqFilter = [self mpvEqualizerFilterString];
+    if (eqFilter.length > 0) mpv_set_option_string(mpv, "af", [eqFilter UTF8String]);
+    if (![autoplay boolValue]) {
+      mpv_set_option_string(mpv, "pause", "yes");
+      self.pausedFlag = YES;
+    }
+    NSMutableArray<NSString *> *headerFields = [NSMutableArray array];
+    for (NSString *key in headers) {
+      id value = headers[key];
+      if ([value isKindOfClass:[NSString class]]) {
+        [headerFields addObject:[NSString stringWithFormat:@"%@: %@", key, value]];
+      }
+    }
+    if (headerFields.count > 0) {
+      mpv_set_option_string(mpv, "http-header-fields", [[headerFields componentsJoinedByString:@","] UTF8String]);
+    }
+    double volumeValue = [volume doubleValue] * 100.0;
+    mpv_set_option(mpv, "volume", MPV_FORMAT_DOUBLE, &volumeValue);
+    double rateValue = [rate doubleValue];
+    mpv_set_option(mpv, "speed", MPV_FORMAT_DOUBLE, &rateValue);
+    self.currentVolume = [volume floatValue];
+    self.currentRate = [rate floatValue];
+
+    mpv_observe_property(mpv, 0, "time-pos", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(mpv, 0, "duration", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(mpv, 0, "pause", MPV_FORMAT_FLAG);
+    mpv_observe_property(mpv, 0, "paused-for-cache", MPV_FORMAT_FLAG);
+
+    int initError = mpv_initialize(mpv);
+    if (initError < 0) {
+      mpv_terminate_destroy(mpv);
+      self.currentState = @"idle";
+      reject(@"mpv_init_failed", [NSString stringWithUTF8String:mpv_error_string(initError)], nil);
+      return;
+    }
+    self.mpv = mpv;
+    self.currentURL = urlString;
+    MpvPlayerModule *strongSelf = self;
+    dispatch_async(self.mpvEventQueue, ^{
+      [strongSelf runMpvEventLoop:mpv];
+    });
+    const char *loadArgs[] = {"loadfile", [urlString UTF8String], "replace", NULL};
+    int loadError = mpv_command(mpv, loadArgs);
+    if (loadError < 0) {
+      [self destroyMpvLocked];
+      self.currentState = @"idle";
+      reject(@"mpv_load_failed", [NSString stringWithUTF8String:mpv_error_string(loadError)], nil);
+      return;
+    }
+    resolve(nil);
+  });
+}
+
+RCT_REMAP_METHOD(pause, pauseWithResolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
+  dispatch_async(self.mpvQueue, ^{
+    if (self.mpv != NULL) mpv_set_property_string(self.mpv, "pause", "yes");
+    self.pausedFlag = YES;
+    resolve(nil);
+  });
+}
+
+RCT_REMAP_METHOD(resume, resumeWithResolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
+  dispatch_async(self.mpvQueue, ^{
+    if (self.mpv != NULL) mpv_set_property_string(self.mpv, "pause", "no");
+    self.pausedFlag = NO;
+    resolve(nil);
+  });
+}
+
+RCT_REMAP_METHOD(stop, stopWithResolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
+  dispatch_async(self.mpvQueue, ^{
+    if (self.mpv != NULL) {
+      const char *args[] = {"stop", NULL};
+      mpv_command(self.mpv, args);
+    }
+    resolve(nil);
+  });
+}
+
+RCT_REMAP_METHOD(reset, resetWithResolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
+  dispatch_async(self.mpvQueue, ^{
+    [self destroyMpvLocked];
+    self.lastEmittedState = nil;
+    self.currentState = @"idle";
+    resolve(nil);
+  });
+}
+
+RCT_REMAP_METHOD(seekTo, seekTo:(nonnull NSNumber *)position resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
+  dispatch_async(self.mpvQueue, ^{
+    if (self.mpv == NULL) {
+      resolve(position);
+      return;
+    }
+    NSString *positionString = [NSString stringWithFormat:@"%.3f", [position doubleValue]];
+    const char *args[] = {"seek", [positionString UTF8String], "absolute+exact", NULL};
+    int error = mpv_command(self.mpv, args);
+    if (error < 0) {
+      reject(@"mpv_seek_failed", [NSString stringWithUTF8String:mpv_error_string(error)], nil);
+      return;
+    }
+    resolve(position);
+  });
+}
+
+RCT_REMAP_METHOD(setVolume, setVolume:(nonnull NSNumber *)volume resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
+  dispatch_async(self.mpvQueue, ^{
+    self.currentVolume = [volume floatValue];
+    if (self.mpv != NULL) {
+      double volumeValue = [volume doubleValue] * 100.0;
+      mpv_set_property(self.mpv, "volume", MPV_FORMAT_DOUBLE, &volumeValue);
+    }
+    resolve(nil);
+  });
+}
+
+RCT_REMAP_METHOD(setRate, setRate:(nonnull NSNumber *)rate resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
+  dispatch_async(self.mpvQueue, ^{
+    self.currentRate = [rate floatValue];
+    if (self.mpv != NULL) {
+      double rateValue = [rate doubleValue];
+      mpv_set_property(self.mpv, "speed", MPV_FORMAT_DOUBLE, &rateValue);
+    }
+    resolve(nil);
+  });
+}
+
+RCT_REMAP_METHOD(getPosition, getPositionWithResolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
+  dispatch_async(self.mpvQueue, ^{
+    double position = self.lastKnownPosition;
+    if (self.mpv != NULL) {
+      double value = 0;
+      if (mpv_get_property(self.mpv, "time-pos", MPV_FORMAT_DOUBLE, &value) >= 0 && value >= 0) {
+        position = value;
+        self.lastKnownPosition = value;
+      }
+    }
+    resolve(@(position));
+  });
+}
+
+RCT_REMAP_METHOD(getBufferedPosition, getBufferedPositionWithResolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
+  dispatch_async(self.mpvQueue, ^{
+    double buffered = self.lastKnownPosition;
+    if (self.mpv != NULL) {
+      double value = 0;
+      if (mpv_get_property(self.mpv, "demuxer-cache-time", MPV_FORMAT_DOUBLE, &value) >= 0 && value > 0) {
+        buffered = value;
+      } else if (self.lastKnownDuration > 0) {
+        buffered = self.lastKnownDuration;
+      }
+    }
+    resolve(@(buffered));
+  });
+}
+
+RCT_REMAP_METHOD(getDuration, getDurationWithResolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
+  dispatch_async(self.mpvQueue, ^{
+    double duration = self.lastKnownDuration;
+    if (self.mpv != NULL) {
+      double value = 0;
+      if (mpv_get_property(self.mpv, "duration", MPV_FORMAT_DOUBLE, &value) >= 0 && value > 0) {
+        duration = value;
+        self.lastKnownDuration = value;
+      }
+    }
+    resolve(@(duration));
+  });
+}
+
+RCT_REMAP_METHOD(getState, getStateWithResolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
+  dispatch_async(self.mpvQueue, ^{
+    resolve(self.currentState ?: @"idle");
+  });
+}
+
+@end
+#endif // LX_HAS_LIBMPV
