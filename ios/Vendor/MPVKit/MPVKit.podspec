@@ -5,7 +5,7 @@ Pod::Spec.new do |s|
   s.homepage = 'https://github.com/mpvkit/MPVKit'
   s.license = { :type => 'LGPL-2.1' }
   s.author = 'mpvkit'
-  s.platform = :ios, '15.0'
+  s.platform = :ios, '18.0'
   # The XCFrameworks are fetched by the Podfile (lx_fetch_mpvkit_xcframeworks)
   # before this pod is installed; s.source is only a fallback pointer.
   s.source = { :http => 'https://github.com/mpvkit/MPVKit/releases/download/1.0.0/Libmpv.xcframework.zip' }

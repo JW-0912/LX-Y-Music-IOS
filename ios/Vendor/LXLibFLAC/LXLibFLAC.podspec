@@ -8,7 +8,7 @@ Pod::Spec.new do |s|
   s.license = { :type => 'BSD-3-Clause', :text => license_text }
   s.author = { 'Xiph.Org Foundation' => 'xiph.org' }
   s.source = { :git => 'https://github.com/xiph/flac.git', :tag => s.version.to_s }
-  s.platform = :ios, '13.4'
+  s.platform = :ios, '18.0'
   s.requires_arc = false
 
   s.source_files = [
