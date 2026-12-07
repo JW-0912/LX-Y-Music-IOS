@@ -134,11 +134,21 @@ export const getWordState = (
 }
 
 export const setLyric = (lyric: string, translation?: string, romalrc?: string, lxLyric?: string | null) => {
+  // 切歌判定：新歌词文本与上一首不同 → 这是切歌（新歌的 LRC），不是同首歌词刷新。
+  // 必须在覆盖 lyricText 之前取旧值。
+  const isNewLyric = lyric !== lrcTools.lyricText
+  // 切歌时先停掉旧 ticker：否则旧 ticker 会拿旧位置继续推进、把新歌词锚到旧行。
+  if (isNewLyric) {
+    try { lrcTools.lrc!.pause() } catch {}
+  }
   // 歌词就绪后立即用【引擎实时位置】重锚时钟，避免“进度条已跳到记忆位置、
   // 歌词却停在顶部/第 0 行”的错位（尤其“杀死后台再点击播放”的记忆恢复场景：
   // 歌词异步加载后才就绪）。
   // 必须用 getPosition() 实时值，绝不能改用 store 的 nowPlayTime——后者在切歌/恢复瞬间
   // 常残留上一首或旧进度，会把歌词锚到错误位置（高亮行整体错位，回归 bug）。
+  // ——但切歌（新歌词）除外：此时引擎还在放上一首，getPosition() 读到的是上一首的位置
+  // （02:35），nowPlayTime 也可能还没清零，两者都是旧值，绝不能拿它们锚新歌词；
+  // 新歌词先锚到 0，引擎真正起播新歌时 playing 事件 / 慢校准会重锚到真实位置。
   // 无论暂停还是播放都重锚：暂停态下用户也可能刚切歌/seek，歌词仍需立即对齐。
   const wasPlaying = lrcTools.isPlay
   lrcTools.isPlay = false
@@ -149,6 +159,14 @@ export const setLyric = (lyric: string, translation?: string, romalrc?: string, 
   // 最后触发逐字钩子刷新组件侧快照。
   lrcTools.setLyric()
   buildWordsMap(lxLyric)
+  if (isNewLyric) {
+    // 新歌词（切歌）：直接锚到 0，不读引擎位置（旧值）。解析时 onSetLyric 已把当前行
+    // 清到 0 并通知 UI（playHooks(-1, '')），旧行高亮同步清掉，不会双高亮。
+    // 随后 core 层 play() / 引擎 playing 事件会按新歌真实位置重锚。
+    const isPlayingNow = playerState.isPlay || wasPlaying
+    try { anchorLyric(0, isPlayingNow) } catch {}
+    return
+  }
   void getPosition()
     .then((position) => {
       // 切歌/恢复瞬间用【引擎实时位置】重锚（≈上游 setLyric → syncLyricPosition(true, true)）：
@@ -258,6 +276,17 @@ export const anchorLyric = (timeMs: number, isPlaying: boolean) => {
   lrcTools.lrc!.play(timeMs)
   if (!isPlaying) lrcTools.lrc!.pause()
   lrcTools.isPlay = isPlaying
+  // 立即把 UI 行切到目标时间对应的行：lrc.play 的 onPlay 回调可能要等下一个 tick，
+  // 触摸跟随（点歌词/拖进度条）时要立刻看到目标行、旧行立即失活，不能等。
+  // 直接按时间二分查行并触发 onPlay；ticker 随后也会为同一行发一次 onPlay，
+  // useLrcPlay 的去重会跳过，不会重复渲染。
+  try {
+    const lines = lrcTools.currentLines
+    if (lines.length) {
+      const idx = findLineIndexByTime(lines, timeMs)
+      if (idx >= 0) lrcTools.onPlay(idx, lines[idx]?.text ?? '')
+    }
+  } catch {}
 }
 
 /**

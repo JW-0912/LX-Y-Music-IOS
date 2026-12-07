@@ -102,12 +102,25 @@ export const useProgressDrag = (progress: number, duration: number): ProgressDra
     [canSeek],
   )
 
+  // 触摸跟随的节流戳：setDragProgress 以触摸移动频率被调用，预览事件（歌词行 + 显示时间）
+  // 按 100ms 节流，避免高频 setState；手指进度本身仍走 Animated 直驱、实时跟手。
+  const lastPreviewAtRef = useRef(0)
+
   // 手指层走 Animated 直驱（setValue 直连原生属性），移动零 React 渲染、实时跟手
   const setDragProgress = useCallback(
     (p: number) => {
       dragProgressAnim.setValue(clamp01(p))
+      // 触摸跟随：拖动时把手指目标时间发给播放进度（100ms 节流），让歌词行与显示时间
+      // 跟随手指；松手发 seek 后由引擎位置接管。时长未就绪时不发（同 onSetProgress 的 canSeek）。
+      if (!canSeek()) return
+      const now = Date.now()
+      if (now - lastPreviewAtRef.current < 100) return
+      lastPreviewAtRef.current = now
+      try {
+        global.app_event.progressDragPreview(clamp01(p) * durationRef.current)
+      } catch {}
     },
-    [dragProgressAnim],
+    [dragProgressAnim, canSeek],
   )
 
   return {

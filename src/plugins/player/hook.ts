@@ -12,6 +12,7 @@ import { getUnifiedPlaybackState, onUnifiedPlayerEvent } from './engine'
 import {
   getMpvPlaybackBufferedPosition,
   getMpvPlaybackDuration,
+  getMpvPlaybackPosition,
   isMpvActive,
   onMpvPlayerEvent,
 } from './mpvPlayer'
@@ -145,17 +146,25 @@ export function useProgress(updateInterval: number) {
   }, [])
 
   const getProgress = async() => {
+    // mpv 播放时 TrackPlayer 已被 reset、无曲目，getPosition() 恒为 0，
+    // 必须读 mpv 桥的真实位置，否则进度条/歌词会读到 0。
     const [position, duration, buffered] = isNativeFlacActive()
       ? await Promise.all([
         getNativeFlacPosition(),
         getNativeFlacDuration(),
         getNativeFlacBufferedPosition(),
       ])
-      : await Promise.all([
-        TrackPlayer.getPosition(),
-        TrackPlayer.getDuration(),
-        TrackPlayer.getBufferedPosition(),
-      ])
+      : (Platform.OS == 'ios' && isMpvActive())
+        ? await Promise.all([
+          getMpvPlaybackPosition(),
+          getMpvPlaybackDuration(),
+          getMpvPlaybackBufferedPosition(),
+        ])
+        : await Promise.all([
+          TrackPlayer.getPosition(),
+          TrackPlayer.getDuration(),
+          TrackPlayer.getBufferedPosition(),
+        ])
     // After the asynchronous code is executed, if the component has been uninstalled, do not update the status
     if (isUnmountedRef.current) return
 

@@ -9,6 +9,7 @@ import {
   init as lrcInit,
 } from '@/plugins/lyric'
 import { getPosition } from '@/plugins/player/utils'
+import { audioClock } from '@/core/player/audioClock'
 import playerState from '@/store/player/state'
 // import settingState from '@/store/setting/state'
 
@@ -128,6 +129,11 @@ export const seek = (time: number) => {
 export const setLyric = async() => {
   if (!playerState.musicInfo.id) return
   const musicInfo = playerState.musicInfo
+  // 切歌（新歌词到）：歌词时钟清零（位置归 0、锚点清除），不准再拿上一首的位置去套新歌的 LRC。
+  // 此时引擎可能还在放上一首，getPosition() 读到的是上一首的位置（02:35），
+  // 若不先清零，重锚会把新歌词锚到 02:35（屏幕冒出新歌 02:35 那行“幸福 不能碰触”）。
+  // 清零后由 play() / syncFromEngine 按新歌的真实位置重锚。
+  audioClock.reset()
   const source = (musicInfo as { source?: string }).source ?? ''
   if (musicInfo.lrc) {
     let tlrc = ''

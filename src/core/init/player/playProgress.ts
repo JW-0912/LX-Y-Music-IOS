@@ -21,6 +21,8 @@ import { audioClock } from '@/core/player/audioClock'
 // 重锚），引擎 playing/buffering 事件驱动重锚/冻结，本模块不再做任何行级同步
 // （此前的 rAF 每帧前向推进与轮询行同步随旧轮询架构一并删除）。
 import { play as resyncLyricToEngine, handlePlay as anchorLyricToEngineTime, verifyLyricLineSync } from '@/core/lyric'
+// 拖动预览用：直接把歌词 ticker 锚到手指目标行（暂停在那行，不随墙钟推进）。
+import { anchorLyric as anchorLyricPreview } from '@/plugins/lyric'
 import { onUnifiedPlayerEvent } from '@/plugins/player/engine'
 
 import {
@@ -133,6 +135,11 @@ export default () => {
         seekHoldUntil = 0
       }
 
+      // 位置读到 0 不准写进进度：同一首歌、中段位置时读到 0 属于未落地/未就绪的采样，
+      // 丢掉，等下一 tick（100ms）再取；否则进度条会先缩回开头再跳回目标。
+      // 例外：用户就是 seek 到开头（seek 目标 ≤ 0.5），那 0 是真的，放行。
+      if (position <= 0.5 && playerState.progress.nowPlayTime > 2 && (seekTargetPosition == null || seekTargetPosition > 0.5)) return
+
       setNowPlayTime(position)
 
       // 先检查引擎状态：buffering 期间音频没有真正渲染，getPosition() 返回的是
@@ -223,7 +230,7 @@ export default () => {
   const startUpdateTimeout = () => {
     if (!isAppForeground) return
     clearUpdateTimeout()
-    // 慢速校准 tick（1s；mpv 激活时 250ms，先求最快、耗电后续再优化）：引擎真实位置重锚（快路径由原生 4Hz 位置事件驱动）+
+    // 慢速校准 tick（1s；mpv 激活时 100ms，目标误差十几毫秒）：引擎真实位置重锚（快路径由原生 4Hz 位置事件驱动）+
     // 引擎状态/缓冲检测 + seek 生效窗口确认 + scrobble/播放记录/进度持久化。
     // 周期即控制中心歌词外推的最大漂移窗口，过大会表现为"同步一句停一会"
     //
@@ -236,8 +243,11 @@ export default () => {
     // 不依赖 JS 定时器。普通 setInterval 在后台被系统冻结（无唤醒、无断言），
     // 回前台后 handleAppForegroundChanged/syncFromEngine 会重锚，状态无残留。
     // 若将来让本 tick 承担后台工作，必须换回并在原生侧评估断言成本。
-    // mpv 激活时慢校准用 250ms，非 mpv 保持 1000ms。
-    const intervalMs = Platform.OS == 'ios' && isMpvActive() ? 250 : 1000
+    // mpv 激活时慢校准用 100ms，非 mpv 保持 1000ms。行内逐字由 audioClock 外推（毫秒级时间戳），
+    // 慢校准只做「引擎位置 → 锚点」与「行二分查表纠偏」。输出延迟补偿：mpv 桥没有暴露可靠的
+    // 输出延迟数（audio-delay 是用户设置、默认 0，不是实测延迟；AO 缓冲大小也非实测值），
+    // 没有可信的数可减，故不做补偿、不硬凑；锚点取桥往返中点时间，误差约 10-20ms，已在目标范围内。
+    const intervalMs = Platform.OS == 'ios' && isMpvActive() ? 100 : 1000
     updateTimeout = setInterval(() => {
       if (isDraggingNow()) return
       getCurrentTime()
@@ -301,6 +311,10 @@ export default () => {
         }
         return
       }
+      // 位置读到 0 不准写进进度：中段位置读到 0 是未落地的采样，冻在旧位置、等下一轮再取，
+      // 绝不把 0 写进去（会让进度条缩回开头）。例外：用户就是 seek 到开头（seek 目标 ≤ 0.5），
+      // 那 0 是真的，放行。
+      if (stamped.position <= 0.5 && playerState.progress.nowPlayTime > 2 && (seekTargetPosition == null || seekTargetPosition > 0.5)) return
       seekTargetPosition = null
       seekHoldUntil = 0
       engineConfirmedPlaying = true
@@ -806,6 +820,10 @@ export default () => {
     if (seekTargetPosition == null && position < playerState.progress.nowPlayTime && (playerState.progress.nowPlayTime - position) < 2) {
       return
     }
+    // 位置读到 0 不准写进进度：中段位置读到 0 是未落地的采样（seek 瞬间引擎还没在新位置出声），
+    // 丢掉，等下一帧原生事件再取；否则进度条会先缩回开头再跳回目标。
+    // 例外：用户就是 seek 到开头（seek 目标 ≤ 0.5），那 0 是真的，放行。
+    if (position <= 0.5 && playerState.progress.nowPlayTime > 2 && (seekTargetPosition == null || seekTargetPosition > 0.5)) return
     setNowPlayTime(position)
     audioClock.setAnchor(position * 1000, rate || settingState.setting['player.playbackRate'], true)
     // 行级自愈探针（快路径层，≤250ms 收敛）：守卫条件（确认在播/非缓冲/非拖动/非
@@ -857,6 +875,17 @@ export default () => {
   global.app_event.on('progressDragState', (dragging: boolean) => {
     isProgressDragging = dragging
     progressDraggingSince = dragging ? Date.now() : 0
+  })
+  // 触摸跟随（拖进度条预览）：拖动时进度条组件按 100ms 节流发目标时间，
+  // 歌词立即跳到手指目标行（ticker 暂停在目标行，不随墙钟推进），逐字时钟也冻在目标时间，
+  // 显示时间跟随手指；松手发 seek 后由引擎位置接管（setProgress / syncFromEngine）。
+  // 若拖动被系统打断未发 seek，100ms 慢校准的 verifyLyricLineSync 会在下一 tick
+  // 发现行不符并重锚回引擎真实位置，预览不会残留。
+  global.app_event.on('progressDragPreview', (time: number) => {
+    if (!playerState.musicInfo.id || !Number.isFinite(time) || time < 0) return
+    setNowPlayTime(time)
+    try { audioClock.hold(time * 1000) } catch {}
+    try { anchorLyricPreview(time * 1000, false) } catch {}
   })
   global.app_event.on('seekLyric', handleRestorePlay)
   // global.app_event.on('playerLoadeddata', handleLoadeddata)

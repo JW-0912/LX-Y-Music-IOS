@@ -770,9 +770,11 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
     isPauseScrollRef.current = false
     const line = lyricLines[index]
     if (line) {
-      // 对齐上游：行点击只 seek 音频（setProgress），歌词行不立即镜像——歌词跟
-      // 引擎事件走（seek 落点出声时 playing 事件重锚到落点行）。此前的
-      // lrcSyncToTime 立即镜像会让行提前跳到目标、而音频还在放旧内容/缓冲。
+      // 触摸跟随：点歌词行立即把歌词锚到该行（预览），逐字时钟也对到该行时间，
+      // 不用等 seek 落地；seek 落地后引擎位置接管（syncFromEngine 重锚）。
+      // 旧行高亮由 anchorLyric 的立即 onPlay 同步清掉，点/拖后只亮一行。
+      try { lrcAnchorToTime(line.time, playerState.isPlay) } catch {}
+      try { audioClock.setAnchor(line.time, settingState.setting['player.playbackRate'], playerState.isPlay) } catch {}
       global.app_event.setProgress(line.time / 1000)
     }
     // 用户点击歌词行属于主动跳转：强制让歌词列表立即、无动画地定位到被点行，
