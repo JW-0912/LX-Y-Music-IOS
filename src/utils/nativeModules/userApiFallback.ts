@@ -547,9 +547,9 @@ export interface ParallelRaceResult {
   apiSourceName: string
 }
 
-export const raceUserApiMusicUrl = async (
+export const raceUserApiMusicUrl = async(
   scripts: ParallelRaceScript[],
-  params: { source: LX.Source; type: LX.Quality; musicInfo: LX.Music.MusicInfo },
+  params: { source: LX.Source, type: LX.Quality, musicInfo: LX.Music.MusicInfo },
   options?: { timeoutMs?: number },
 ): Promise<ParallelRaceResult | null> => {
   const timeoutMs = options?.timeoutMs ?? 25_000
@@ -568,8 +568,8 @@ export const raceUserApiMusicUrl = async (
     return { script, runtime }
   })
   // musicUrl 请求的 requestKey（调用方生成）→ 归属的音源；腿失败就删一条，删空=全失败。
-  const raceLegs = new Map<string, { script: ParallelRaceScript; runtime: UserApiFallbackRuntime }>()
-  const inFlightFetches = new Map<string, { request: Promise<any>; abort: () => void }>()
+  const raceLegs = new Map<string, { script: ParallelRaceScript, runtime: UserApiFallbackRuntime }>()
+  const inFlightFetches = new Map<string, { request: Promise<any>, abort: () => void }>()
   let finished = false
   let resolveRace: (result: ParallelRaceResult | null) => void = () => {}
   const racePromise = new Promise<ParallelRaceResult | null>((resolve) => { resolveRace = resolve })
@@ -654,7 +654,7 @@ export const raceUserApiMusicUrl = async (
         },
       })
     }
-    const timeoutHandle = BackgroundTimer.setTimeout(() => finish(null), timeoutMs)
+    const timeoutHandle = BackgroundTimer.setTimeout(() => { finish(null) }, timeoutMs)
     const result = await racePromise
     BackgroundTimer.clearTimeout(timeoutHandle)
     return result

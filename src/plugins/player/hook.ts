@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef } from 'react'
-import { AppState } from 'react-native'
+import { AppState, Platform } from 'react-native'
 import TrackPlayer, { State, Event } from 'react-native-track-player'
 import {
   getNativeFlacBufferedPosition,
@@ -9,7 +9,6 @@ import {
   onNativeFlacPlayerEvent,
 } from './nativeFlac'
 import { getUnifiedPlaybackState, onUnifiedPlayerEvent } from './engine'
-import { Platform } from 'react-native'
 import {
   getMpvPlaybackBufferedPosition,
   getMpvPlaybackDuration,
@@ -258,9 +257,9 @@ export function useBufferProgress() {
       const buffered = await (duration
         ? TrackPlayer.getBufferedPosition()
         : Promise.all([TrackPlayer.getBufferedPosition(), TrackPlayer.getDuration()]).then(([buffered, _duration]) => {
-            duration = _duration
-            return buffered
-          }))
+          duration = _duration
+          return buffered
+        }))
       return { buffered, duration }
     }
     const updateBuffer = async() => {

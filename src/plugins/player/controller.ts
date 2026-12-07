@@ -251,7 +251,7 @@ export const initUnifiedPlayerController = () => {
   // 切歌后先清掉上一首的记录，避免两首歌第一行歌词相同被误判为没变。
   let lastLockLyricSongId = ''
   let lastLockLyricText = ''
-  void addPlayHook((_line, text) => {
+  addPlayHook((_line, text) => {
     if (Platform.OS != 'ios') return
     if (!isMpvActive()) return
     if (!settingState.setting['player.isShowBluetoothLyric']) return

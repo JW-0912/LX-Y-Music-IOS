@@ -663,7 +663,7 @@ export const getUserDefinedSourceList = (
     .sort((a, b) => (a.id === currentSource ? 1 : 0) - (b.id === currentSource ? 1 : 0))
 }
 
-export const tryUserDefinedSourceToggle = async ({
+export const tryUserDefinedSourceToggle = async({
   musicInfo,
   isRefresh,
   maxRetry,
