@@ -483,10 +483,10 @@ function checkVendorHeaderContract(over = {}) {
     // 区间重叠（同一版本落在两个区间）= 本项目真实犯过的写法 → 必须报
     {
       name: '文案写成区间重叠（26.2 既液态又磨砂）',
-      over: { lang: srcLang.replace('iOS 14～26.1 为液态玻璃', 'iOS 14～26.2 为液态玻璃') },
+      over: { lang: srcLang.replace('iOS 18～26.1 为液态玻璃', 'iOS 18～26.2 为液态玻璃') },
     },
-    // 部署下限上调到 15，文案仍写 14 → 必须报
-    { name: '部署下限 14→15', over: { pod: srcPod.replace(/platform :ios, '14\.0'/, "platform :ios, '15.0'") } },
+    // 部署下限上调到 19，文案仍写 18 → 必须报
+    { name: '部署下限 18→19', over: { pod: srcPod.replace(/platform :ios, '18\.0'/, "platform :ios, '19.0'") } },
     // 文案 key 存在但组件不渲染 → 必须报
     { name: '组件未渲染文案', over: { toggle: srcToggle.replace(`'${COPY_KEY}'`, "'removed'") } },
   ]
