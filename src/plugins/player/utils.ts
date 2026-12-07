@@ -224,10 +224,21 @@ export const getPosition = async() => {
   return getAccuratePosition()
 }
 
-// 带快照时间信息的位置（分流对齐 getPosition）：nativeFlac 路径带原生时钟戳
-// （精确回放）；AVPlayer 路径带年龄估计（中点补偿）；nativeFlac 快照失败时
-// 退回同引擎无戳路径（snapshotAt/ageMs = 0，等于旧行为，不会串到 RNTP 位置）。
+// 带快照时间信息的位置（分流对齐 getPosition）：mpv 路径读 mpv 自己的位置
+// （原生 getPosition 已优先读 audio-pts，即正在出声的位置）；nativeFlac 路径
+// 带原生时钟戳（精确回放）；AVPlayer 路径带年龄估计（中点补偿）；nativeFlac
+// 快照失败时退回同引擎无戳路径（snapshotAt/ageMs = 0，等于旧行为，不会串到
+// RNTP 位置）。
+// 没有 mpv 分支时，mpv 播放中会掉进下面的 AVPlayer 路径读 TrackPlayer
+// .getPosition()——而 mpv 接管时 TrackPlayer 已被 reset、没有 track，读到的
+// 根本不是 mpv 的位置：1s 慢校准拿到的就是错位置（或直接 reject，整轮校准悄悄
+// 跳过），歌词只能靠 lrc ticker 锚点外推一路漂，播着播着就差几秒，时快时慢。
 export const getPositionStamped = async(): Promise<StampedPosition> => {
+  if (Platform.OS == 'ios' && isMpvActive()) {
+    const startedAt = Date.now()
+    const position = await getMpvPlaybackPosition().catch(() => 0)
+    return { position, snapshotAt: 0, ageMs: (Date.now() - startedAt) / 2 }
+  }
   if (Platform.OS == 'ios' && isNativeFlacActive()) {
     const stamped = await getNativeFlacPositionStamped().catch(() => null)
     if (stamped) return stamped
@@ -246,6 +257,14 @@ export const elapsedSnapshotFields = (stamped: StampedPosition) => {
 }
 
 export const getPlaybackEngineState = async(): Promise<'idle' | 'loading' | 'buffering' | 'playing' | 'paused' | 'stopped'> => {
+  // mpv 路径：读 mpv 自己的状态。没有它时，mpv 播放中这里读的是 TrackPlayer
+  // 的状态（mpv 接管时 TrackPlayer 已 reset，状态是 idle）——慢校准永远认不出
+  // “在播”，engineConfirmedPlaying 恒为 false，4Hz 快路径被门控挡住，
+  // syncFromEngine（playing 事件重锚）重试 6 次后放弃，seek / 缓冲恢复的重锚
+  // 全丢，歌词时钟失去所有校准来源。
+  if (Platform.OS == 'ios' && isMpvActive()) {
+    return getMpvPlaybackState().catch(() => 'playing' as const)
+  }
   if (Platform.OS == 'ios' && isNativeFlacActive()) {
     return getNativeFlacState().catch(() => 'playing' as const)
   }

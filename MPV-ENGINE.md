@@ -121,3 +121,34 @@ mpv 用 `seek <秒> absolute+exact` + `hr-seek=yes` 精确 seek。
   - 位置优先读 `audio-pts`（正在输出的音频采样时间戳），拿不到时才退回 `time-pos`；
   - 监听 `seeking`：seek 期间 `time-pos` 不再更新位置，歌词停在原地等人声到；
   - `demuxer-readahead-secs` 设为 5 秒：短距离拖动落在已缓冲的窗口里，不用重新拉网络，响应更快。
+
+## 歌词时钟校准修复（audio-pts 之后，声音到了歌词还是差几秒）
+
+- 现象：Run 13（audio-pts 修完）实测，正常播着歌词也会差几秒，时慢时快：
+  01:24 唱“看看不同的看法”，屏幕还是“咽不下 橡皮擦”（慢三行）；
+  01:30 唱“笑里掺了一点假”，屏幕还是“挑点稍微顺眼的”；
+  02:25 唱“你演成了反派”，屏幕已经是“你向来古怪”（快了）。
+  录屏音频转写核对确认的，不是感觉问题。
+- 原因：`audio-pts` 只修了 `getPosition()` 这一条路（点歌 / 切歌时重锚歌词
+  用的那条）。歌词时钟真正的校准链路——1s 慢校准、playing 事件重锚
+  （syncFromEngine）、4Hz 快路径——走的却是另外两个函数，而它俩都没有
+  mpv 分支：
+  - `getPositionStamped()`：mpv 播放时会掉进 AVPlayer 路径读
+    `TrackPlayer.getPosition()`，但 mpv 接管时 TrackPlayer 已被 reset、
+    没有 track，读到的根本不是 mpv 的位置（或直接 reject，整轮校准悄悄跳过）；
+  - `getPlaybackEngineState()`：同样读 TrackPlayer 的状态（idle），慢校准
+    永远认不出“在播”，`engineConfirmedPlaying` 恒为 false，4Hz 快路径被门控
+    挡住，playing 事件重锚重试 6 次后放弃。
+  于是歌词只剩 lrc ticker 锚点外推在走，没有任何校准能把它拉回来，漂着漂着
+  就差几秒；漂的方向看 ticker 相对真音频是快是慢，所以一会儿慢一会儿快。
+- 改法（`src/plugins/player/utils.ts` 两个函数各加一个 mpv 分支，
+  与 `getPosition()` 的分流顺序一致，mpv 优先；另加
+  `src/core/init/player/playProgress.ts` 慢校准提速）：
+  - `getPositionStamped()`：mpv 激活时读 `getMpvPlaybackPosition()`（即
+    audio-pts），年龄估计与 AVPlayer 路径同法（桥往返中点补偿）；
+  - `getPlaybackEngineState()`：mpv 激活时读 `getMpvPlaybackState()`。
+  改完 1s 慢校准、playing 事件重锚、4Hz 快路径、行级自愈探针拿到的都是
+  mpv 的真实位置和状态，漂移会在 1 秒内被拉回来。原生 4Hz 位置事件的锚点
+  本来就是 JS 慢校准每秒回传的，所以不用再动原生那侧。
+  另外慢校准在 mpv 激活时用 250ms（非 mpv 保持 1000ms），先求最快、
+  耗电后续再优化。

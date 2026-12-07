@@ -3,6 +3,7 @@ import { isPendingRestorePlay, playNext } from '@/core/player/player'
 import { setMaxplayTime, setNowPlayTime } from '@/core/player/progress'
 import { getTimelineDuration } from '@/core/player/timeline'
 import { setCurrentTime, getDuration, getPosition, getPositionStamped, getPlaybackEngineState, elapsedSnapshotFields } from '@/plugins/player/utils'
+import { isMpvActive } from '@/plugins/player/mpvPlayer'
 import { formatPlayTime2 } from '@/utils/common'
 import { savePlayInfo } from '@/utils/data'
 import { throttleBackgroundTimer } from '@/utils/tools'
@@ -12,7 +13,7 @@ import settingState from '@/store/setting/state'
 import { onNowPlayingTruthProbe, onPlayerPosition, onPlayerSeeked } from '@/utils/nativeModules/utils'
 import { reanchorNowPlayingLyric, reportNowPlayingBridgeFailure, reportNowPlayingPlaybackTruth } from '@/utils/nativeModules/nowPlaying'
 import { syncNowPlayingState } from '@/core/player/nowPlaying'
-import { AppState } from 'react-native'
+import { AppState, Platform } from 'react-native'
 // UI 平滑时钟：仅服务于逐字歌词高亮与歌词连续滚动的每帧插值，
 // 不参与歌词行同步（行高亮已交由歌词引擎内部 ticker 驱动）。
 import { audioClock } from '@/core/player/audioClock'
@@ -222,7 +223,7 @@ export default () => {
   const startUpdateTimeout = () => {
     if (!isAppForeground) return
     clearUpdateTimeout()
-    // 慢速校准 tick（1s）：引擎真实位置重锚（快路径由原生 4Hz 位置事件驱动）+
+    // 慢速校准 tick（1s；mpv 激活时 250ms，先求最快、耗电后续再优化）：引擎真实位置重锚（快路径由原生 4Hz 位置事件驱动）+
     // 引擎状态/缓冲检测 + seek 生效窗口确认 + scrobble/播放记录/进度持久化。
     // 周期即控制中心歌词外推的最大漂移窗口，过大会表现为"同步一句停一会"
     //
@@ -235,10 +236,12 @@ export default () => {
     // 不依赖 JS 定时器。普通 setInterval 在后台被系统冻结（无唤醒、无断言），
     // 回前台后 handleAppForegroundChanged/syncFromEngine 会重锚，状态无残留。
     // 若将来让本 tick 承担后台工作，必须换回并在原生侧评估断言成本。
+    // mpv 激活时慢校准用 250ms，非 mpv 保持 1000ms。
+    const intervalMs = Platform.OS == 'ios' && isMpvActive() ? 250 : 1000
     updateTimeout = setInterval(() => {
       if (isDraggingNow()) return
       getCurrentTime()
-    }, 1000)
+    }, intervalMs)
     getCurrentTime()
   }
 
