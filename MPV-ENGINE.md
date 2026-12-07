@@ -7,10 +7,11 @@
 > Eslint/TypeScript 检查，均衡器文件作者自己已修好）；Podfile、工程文件、AppDelegate.mm
 > 与 11 个 TS 文件按三方合并解决冲突，ios-adaptation 的改动全部保留。
 > 第 2 轮五项修复（均衡器 af、锁屏歌词、缓冲条、播放顺序、取链并行抢）全部带过来了，
-> 逐项见下。注意：取链并行抢的 `tryUserDefinedSourceToggle` / `raceUserApiMusicUrl`
-> 已完整恢复（函数与 mpv-engine 版逐字节一致，超时 25 秒），但 ios-adaptation
-> 重写了换源流程、删了这个函数的调用点，新分支的实际换源走 `getMusicUrlInfo`
-> 流程，暂未调用它——要让并行抢真正生效，需再把它接进新流程。
+> 逐项见下。取链并行抢的 `tryUserDefinedSourceToggle` / `raceUserApiMusicUrl`
+> 已完整恢复（函数与 mpv-engine 版逐字节一致，超时 25 秒），并已接进新流程
+> （提交 `0be8e0c`）：`handleGetOnlineMusicUrl` 的 catch 里，当前音源取链失败后
+> 先并行抢，抢赢直接返回，抢输了才走跨平台换源；单条音源失败不弹
+> “尝试切换到其他来源...”。
 
 
 把 iOS 的播放从 AVPlayer（react-native-track-player）换成 libmpv，
