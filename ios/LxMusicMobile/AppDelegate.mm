@@ -7385,6 +7385,8 @@ static void LXDisableMetalPerformanceHudDiagnostic(void) {
 @property (nonatomic, assign) BOOL fileLoaded;
 @property (nonatomic, assign) BOOL pausedFlag;
 @property (nonatomic, assign) BOOL cacheBuffering;
+@property (nonatomic, assign) BOOL seekingFlag;
+@property (nonatomic, assign) BOOL hasAudioPts;
 @property (nonatomic, assign) double lastKnownPosition;
 @property (nonatomic, assign) double lastKnownDuration;
 @property (nonatomic, assign) float currentVolume;
@@ -7460,6 +7462,8 @@ RCT_EXPORT_MODULE();
   self.fileLoaded = NO;
   self.pausedFlag = NO;
   self.cacheBuffering = NO;
+  self.seekingFlag = NO;
+  self.hasAudioPts = NO;
   self.currentURL = nil;
 }
 
@@ -7476,6 +7480,8 @@ RCT_EXPORT_MODULE();
   switch (event->event_id) {
     case MPV_EVENT_START_FILE: {
       self.fileLoaded = NO;
+      self.seekingFlag = NO;
+      self.hasAudioPts = NO;
       self.lastEmittedState = nil;
       self.currentState = @"loading";
       [self sendMpvEvent:@{@"type": @"state", @"state": @"loading",
@@ -7494,6 +7500,8 @@ RCT_EXPORT_MODULE();
     case MPV_EVENT_END_FILE: {
       mpv_event_end_file *ef = (mpv_event_end_file *)event->data;
       self.fileLoaded = NO;
+      self.seekingFlag = NO;
+      self.hasAudioPts = NO;
       if (ef->reason == MPV_END_FILE_REASON_EOF) {
         self.lastEmittedState = nil;
         self.currentState = @"stopped";
@@ -7516,9 +7524,21 @@ RCT_EXPORT_MODULE();
     case MPV_EVENT_PROPERTY_CHANGE: {
       mpv_event_property *prop = (mpv_event_property *)event->data;
       if (prop->name == NULL) break;
-      if (strcmp(prop->name, "time-pos") == 0 && prop->format == MPV_FORMAT_DOUBLE) {
+      if (strcmp(prop->name, "audio-pts") == 0 && prop->format == MPV_FORMAT_DOUBLE) {
         double value = *(double *)prop->data;
-        if (value >= 0) self.lastKnownPosition = value;
+        // 歌词时钟要跟实际出声走：audio-pts 是正在输出的音频采样时间戳，
+        // seek 完成、缓冲续上之前它停在原地，歌词就不会提前跳到目标行。
+        if (value >= 0) {
+          self.hasAudioPts = YES;
+          self.lastKnownPosition = value;
+        }
+      } else if (strcmp(prop->name, "seeking") == 0 && prop->format == MPV_FORMAT_FLAG) {
+        self.seekingFlag = *(int *)prop->data ? YES : NO;
+      } else if (strcmp(prop->name, "time-pos") == 0 && prop->format == MPV_FORMAT_DOUBLE) {
+        double value = *(double *)prop->data;
+        // 只有还没拿到 audio-pts 且不在 seek 时才用 time-pos：seek 后 time-pos
+        // 马上跳到目标点，用它歌词会提前，人声还在路上。
+        if (value >= 0 && !self.hasAudioPts && !self.seekingFlag) self.lastKnownPosition = value;
       } else if (strcmp(prop->name, "duration") == 0 && prop->format == MPV_FORMAT_DOUBLE) {
         double value = *(double *)prop->data;
         if (value > 0) self.lastKnownDuration = value;
@@ -7599,6 +7619,8 @@ RCT_REMAP_METHOD(openStream, openStream:(NSString *)urlString headers:(NSDiction
     // 不等缓冲填满再起播：链接到手、有一点数据就出声；文件走平台 CDN 下载远快于播放，
     // 缓冲不会跑空。起播更快，代价是极慢网络下可能轻微卡顿而非干净暂停。
     mpv_set_option_string(mpv, "cache-pause", "no");
+    // 多预读几秒：短距离拖动/点歌词跳转落在已缓冲的窗口里，不用重新拉网络，响应更快。
+    mpv_set_option_string(mpv, "demuxer-readahead-secs", "5");
     // 均衡器：把当前均衡器设置接成 mpv 的 af 滤镜（见下面的 mpvEqualizerFilterString）。
     NSString *eqFilter = [self mpvEqualizerFilterString];
     if (eqFilter.length > 0) mpv_set_option_string(mpv, "af", [eqFilter UTF8String]);
@@ -7623,6 +7645,8 @@ RCT_REMAP_METHOD(openStream, openStream:(NSString *)urlString headers:(NSDiction
     self.currentVolume = [volume floatValue];
     self.currentRate = [rate floatValue];
 
+    mpv_observe_property(mpv, 0, "audio-pts", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(mpv, 0, "seeking", MPV_FORMAT_FLAG);
     mpv_observe_property(mpv, 0, "time-pos", MPV_FORMAT_DOUBLE);
     mpv_observe_property(mpv, 0, "duration", MPV_FORMAT_DOUBLE);
     mpv_observe_property(mpv, 0, "pause", MPV_FORMAT_FLAG);
@@ -7732,9 +7756,17 @@ RCT_REMAP_METHOD(getPosition, getPositionWithResolver:(RCTPromiseResolveBlock)re
     double position = self.lastKnownPosition;
     if (self.mpv != NULL) {
       double value = 0;
-      if (mpv_get_property(self.mpv, "time-pos", MPV_FORMAT_DOUBLE, &value) >= 0 && value >= 0) {
+      // 优先读 audio-pts：它是实际正在出声的位置，歌词跟它走才和人声对得上；
+      // 拿不到（还没出声）时再退回 time-pos。
+      if (mpv_get_property(self.mpv, "audio-pts", MPV_FORMAT_DOUBLE, &value) >= 0 && value >= 0) {
         position = value;
+        self.hasAudioPts = YES;
         self.lastKnownPosition = value;
+      } else if (mpv_get_property(self.mpv, "time-pos", MPV_FORMAT_DOUBLE, &value) >= 0 && value >= 0) {
+        if (!self.hasAudioPts && !self.seekingFlag) {
+          position = value;
+          self.lastKnownPosition = value;
+        }
       }
     }
     resolve(@(position));

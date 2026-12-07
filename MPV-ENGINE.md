@@ -112,3 +112,12 @@ mpv 用 `seek <秒> absolute+exact` + `hr-seek=yes` 精确 seek。
   `return tap`，与 mpv-engine 的修法一致）。
   这个文件存在仓库 `patches/ios/` 下，`npm install` 时 `dependencies-patch.js`
   会把它拷进 `node_modules/react-native-track-player/ios/RNTrackPlayer/`。
+
+## 歌词同步修复（seek 后歌词提前，d8cb704 之后）
+
+- 现象：拖进度条 / 点歌词跳转后，歌词先跳到目标行，人声晚到半拍到一两秒；逐字歌词最明显（每个字只有一两百毫秒，差一点就看得出来）。
+- 原因：位置一直读 mpv 的 `time-pos`，seek 后它马上跳到目标点，但音频还要重新拉数据、解码、填缓冲，人声还没到；正常播放时 `time-pos` 也比实际出声快一个音频缓冲。
+- 改法（只改 `ios/LxMusicMobile/AppDelegate.mm` 里的 MpvPlayerModule）：
+  - 位置优先读 `audio-pts`（正在输出的音频采样时间戳），拿不到时才退回 `time-pos`；
+  - 监听 `seeking`：seek 期间 `time-pos` 不再更新位置，歌词停在原地等人声到；
+  - `demuxer-readahead-secs` 设为 5 秒：短距离拖动落在已缓冲的窗口里，不用重新拉网络，响应更快。
