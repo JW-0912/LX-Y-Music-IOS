@@ -1,6 +1,7 @@
 import TrackPlayer from 'react-native-track-player'
 import { Platform } from 'react-native'
 import settingState from '@/store/setting/state'
+import { toast } from '@/utils/tools'
 import {
   getNativeFlacTrackId,
   resetNativeFlacPlayback,
