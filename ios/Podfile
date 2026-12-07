@@ -222,6 +222,8 @@ target 'LxMusicMobile' do
     installer.pods_project.targets.each do |target|
       target.build_configurations.each do |build_configuration|
         build_configuration.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '18.0'
+      end
+    end
 
     # 让主工程（AppDelegate.mm）能找到 vendored 的 FLAC 头文件，从而 __has_include(<FLAC/stream_decoder.h>)
     # 命中、LX_HAS_LIBFLAC 被定义为 1，FLAC 解码链路才会真正编译进二进制。否则 LX_HAS_LIBFLAC 为 0，
