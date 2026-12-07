@@ -81,3 +81,19 @@ mpv 用 `seek <秒> absolute+exact` + `hr-seek=yes` 精确 seek。
 - 混响 / 声场 / 变调三套音效没接 mpv（只在原生 flac 路径生效过）。
 - 缓存的播放链接没有过期时间：万象链接约 20 分钟过期，过期后重播会拿到死链，
   靠 mpv 15 秒超时失败 + 控制器重试新链接兜底，没动缓存结构本身。
+
+## 构建修复（Xcode 26 / macos-26）
+
+- 工作流 `.github/workflows/ios-ipa.yml` 原来写 `runs-on: macos-14`，GitHub 已于
+  2026-11-02 退役 macos-14 镜像，任务直接取消、代码一行没编译；改成 `macos-26`。
+- iOS 部署版本下限提到 **18.0**：`ios/Podfile` 第 8 行 `platform`、第 216 行
+  `post_install`（所有 Pods target）、工程文件 4 处 `IPHONEOS_DEPLOYMENT_TARGET`。
+  原因：MPVKit 最低要 15.0，而 Xcode 26 的工具链不再自带 Swift 5.6 向后兼容库
+  （`swiftCompatibility56` 等），部署版本低于 15.4 时 Swift 编译器还会引用它们，
+  链接直接失败；提到 18.0 就不再引用。LXLibFLAC（13.4）、MPVKit（15.0）的
+  最低要求都 ≤ 18.0，校验能过。
+- 作者均衡器文件 `patches/ios/LXEqualizerAudioMix.swift` 第 515/523 行：iOS 26 SDK
+  里 `MTAudioProcessingTapCreate` 的 tap 出参改成了直接的 `MTAudioProcessingTap?`，
+  原代码的 `Unmanaged<MTAudioProcessingTap>?` 编不过；改成直接传 tap。
+  这个文件存在仓库 `patches/ios/` 下，`npm install` 时 `dependencies-patch.js`
+  会把它拷进 `node_modules/react-native-track-player/ios/RNTrackPlayer/`。
