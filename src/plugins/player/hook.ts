@@ -155,16 +155,16 @@ export function useProgress(updateInterval: number) {
         getNativeFlacBufferedPosition(),
       ])
       : (Platform.OS == 'ios' && isMpvActive())
-        ? await Promise.all([
-          getMpvPlaybackPosition(),
-          getMpvPlaybackDuration(),
-          getMpvPlaybackBufferedPosition(),
-        ])
-        : await Promise.all([
-          TrackPlayer.getPosition(),
-          TrackPlayer.getDuration(),
-          TrackPlayer.getBufferedPosition(),
-        ])
+          ? await Promise.all([
+            getMpvPlaybackPosition(),
+            getMpvPlaybackDuration(),
+            getMpvPlaybackBufferedPosition(),
+          ])
+          : await Promise.all([
+            TrackPlayer.getPosition(),
+            TrackPlayer.getDuration(),
+            TrackPlayer.getBufferedPosition(),
+          ])
     // After the asynchronous code is executed, if the component has been uninstalled, do not update the status
     if (isUnmountedRef.current) return
 
