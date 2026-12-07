@@ -892,6 +892,25 @@ export const handleGetOnlineMusicUrl = async({
         throw err
       }
 
+      // 并行抢（第 2 轮移植接线）：当前音源取链失败后，先让全部已导入的
+      // 自定义音源各跑一个独立 JS 沙箱并行抢链，谁先返回可用链接用谁，
+      // 超时 25 秒（万象单次取链实测 6-15 秒）；单条音源失败不弹换源提示，
+      // 等整轮出结果再说。抢到了直接返回；全失败再走原来的跨平台换源。
+      try {
+        // 设置项在输入框里被清空时会存成空字符串（''），直接拿来比较会被当成 0，
+        // 导致一次换源都不尝试；非正数 / NaN 一律回落到默认 5 次（同 master 第 2 轮）。
+        const rawMaxRetry = Number(settingState.setting['player.toggleSourceMaxRetry'])
+        const maxRetry = Number.isFinite(rawMaxRetry) && rawMaxRetry > 0 ? Math.trunc(rawMaxRetry) : 5
+        return await tryUserDefinedSourceToggle({
+          musicInfo,
+          isRefresh,
+          maxRetry,
+          onToggleSource,
+        })
+      } catch (raceErr: any) {
+        userApiLog.info(`[在线播放] 并行抢链均失败（${raceErr?.message || raceErr}），尝试切换到其他音源...`)
+      }
+
       userApiLog.info('[在线播放] 尝试切换到其他音源...')
       onToggleSource()
 
