@@ -668,11 +668,15 @@ export const tryUserDefinedSourceToggle = async ({
   isRefresh,
   maxRetry,
   onToggleSource,
+  quality,
 }: {
   musicInfo: LX.Music.MusicInfoOnline
   isRefresh: boolean
   maxRetry: number
   onToggleSource: (musicInfo?: LX.Music.MusicInfoOnline) => void
+  // 点歌即抢时传降级后的目标音质（getPlayQuality 已按歌曲支持情况降级）；
+  // 不传则沿用播放设置里的偏好音质（同 master 第 2 轮）。
+  quality?: LX.Quality
 }): Promise<{
   url: string
   musicInfo: LX.Music.MusicInfoOnline
@@ -680,7 +684,7 @@ export const tryUserDefinedSourceToggle = async ({
   isFromCache: boolean
 }> => {
   const sourceList = getUserDefinedSourceList(musicInfo.source)
-  const preferredQuality = settingState.setting['player.playQuality']
+  const preferredQuality = quality ?? settingState.setting['player.playQuality']
   const platformSdk = (musicSdk as any)[musicInfo.source]
 
   console.log('[播放策略] [切换音源] ========== 开始切换插件 ==========')
@@ -879,6 +883,62 @@ export const handleGetOnlineMusicUrl = async({
     ? sortedQualities.slice(startIndex)
     : sortedQualities
 
+  // 跨平台换源：单音源直取失败 / 并行抢全失败后，先弹换源提示，再按平台
+  // 挨个搜其它平台的同名歌曲取链（两处共用）。
+  const fallbackToOtherSource = async(err: any) => {
+    userApiLog.info('[在线播放] 尝试切换到其他音源...')
+    onToggleSource()
+
+    return getOtherSource(musicInfo).then(async(otherSource) => {
+      userApiLog.info(`[在线播放] 搜索到 ${otherSource.length} 个其他音源`)
+      if (otherSource.length > 0) {
+        userApiLog.info('[在线播放] 搜索到的音源列表:')
+        otherSource.forEach((item, index) => {
+          userApiLog.info(`[在线播放]   ${index + 1}. ${item.source} - "${item.name}" - "${item.singer}"`)
+        })
+        return getOnlineOtherSourceMusicUrl({
+          musicInfos: [...otherSource],
+          onToggleSource,
+          quality,
+          isRefresh,
+          retryedSource: [musicInfo.source],
+        })
+      }
+      userApiLog.error('[在线播放] ========== 获取失败 ==========')
+      userApiLog.error('[在线播放] 未找到其他可用音源')
+      throw err
+    })
+  }
+
+  // 点歌即并行抢（陈陈定）：不再先等当前音源失败；点歌就让全部已导入的
+  // 自定义音源各跑一个独立 JS 沙箱并行取链，谁先返回可用链接用谁，超时 25 秒
+  // （万象单次取链实测 6-15 秒）。当前音源本身就在已导入列表里，算抢的一份，
+  // 不在抢之外再单独调它一次。抢的过程里不弹换源提示，抢赢直接返回；
+  // 整轮都失败了才落到跨平台换源、那时才弹提示。
+  if (allowToggleSource && getUserDefinedSourceList(musicInfo.source).length > 0) {
+    try {
+      // 设置项在输入框里被清空时会存成空字符串（''），直接拿来比较会被当成 0，
+      // 导致一次换源都不尝试；非正数 / NaN 一律回落到默认 5 次（同 master 第 2 轮）。
+      const rawMaxRetry = Number(settingState.setting['player.toggleSourceMaxRetry'])
+      const maxRetry = Number.isFinite(rawMaxRetry) && rawMaxRetry > 0 ? Math.trunc(rawMaxRetry) : 5
+      const raceResult = await tryUserDefinedSourceToggle({
+        musicInfo,
+        isRefresh,
+        maxRetry,
+        // 抢赢不弹“尝试切换到其他来源...”：点歌即抢是正常取链，不是换源失败。
+        // 提示只在整轮失败、落到跨平台换源时弹（见 fallbackToOtherSource）。
+        onToggleSource: () => {},
+        quality: targetQuality,
+      })
+      return { url: raceResult.url, musicInfo: raceResult.musicInfo, quality: raceResult.quality, isFromCache: false }
+    } catch (raceErr: any) {
+      if (global.lx.isPlayedStop) throw raceErr
+      userApiLog.info(`[在线播放] 并行抢链均失败（${raceErr?.message || raceErr}），尝试切换到其他音源...`)
+      return fallbackToOtherSource(raceErr)
+    }
+  }
+
+  // 没有可抢的音源（未导入任何自定义音源）或不允许换源：走原来的单音源直取。
   return tryGetMusicUrlWithFallback(fallbackQualities)
     .then(({ url, type }) => {
       return { musicInfo, url, quality: type, isFromCache: false }
@@ -892,47 +952,9 @@ export const handleGetOnlineMusicUrl = async({
         throw err
       }
 
-      // 并行抢（第 2 轮移植接线）：当前音源取链失败后，先让全部已导入的
-      // 自定义音源各跑一个独立 JS 沙箱并行抢链，谁先返回可用链接用谁，
-      // 超时 25 秒（万象单次取链实测 6-15 秒）；单条音源失败不弹换源提示，
-      // 等整轮出结果再说。抢到了直接返回；全失败再走原来的跨平台换源。
-      try {
-        // 设置项在输入框里被清空时会存成空字符串（''），直接拿来比较会被当成 0，
-        // 导致一次换源都不尝试；非正数 / NaN 一律回落到默认 5 次（同 master 第 2 轮）。
-        const rawMaxRetry = Number(settingState.setting['player.toggleSourceMaxRetry'])
-        const maxRetry = Number.isFinite(rawMaxRetry) && rawMaxRetry > 0 ? Math.trunc(rawMaxRetry) : 5
-        return await tryUserDefinedSourceToggle({
-          musicInfo,
-          isRefresh,
-          maxRetry,
-          onToggleSource,
-        })
-      } catch (raceErr: any) {
-        userApiLog.info(`[在线播放] 并行抢链均失败（${raceErr?.message || raceErr}），尝试切换到其他音源...`)
-      }
-
-      userApiLog.info('[在线播放] 尝试切换到其他音源...')
-      onToggleSource()
-
-      return getOtherSource(musicInfo).then(async(otherSource) => {
-        userApiLog.info(`[在线播放] 搜索到 ${otherSource.length} 个其他音源`)
-        if (otherSource.length > 0) {
-          userApiLog.info('[在线播放] 搜索到的音源列表:')
-          otherSource.forEach((item, index) => {
-            userApiLog.info(`[在线播放]   ${index + 1}. ${item.source} - "${item.name}" - "${item.singer}"`)
-          })
-          return getOnlineOtherSourceMusicUrl({
-            musicInfos: [...otherSource],
-            onToggleSource,
-            quality,
-            isRefresh,
-            retryedSource: [musicInfo.source],
-          })
-        }
-        userApiLog.error('[在线播放] ========== 获取失败 ==========')
-        userApiLog.error('[在线播放] 未找到其他可用音源')
-        throw err
-      })
+      // 到这里说明前面没有跑并行抢（未导入任何自定义音源），不再重复抢，
+      // 直接走原来的跨平台换源。
+      return fallbackToOtherSource(err)
     })
 }
 
