@@ -3,7 +3,7 @@ import { isPendingRestorePlay, playNext } from '@/core/player/player'
 import { setMaxplayTime, setNowPlayTime, setProgress } from '@/core/player/progress'
 import { getTimelineDuration } from '@/core/player/timeline'
 import { setCurrentTime, getDuration, getPosition, getPositionStamped, getPlaybackEngineState, elapsedSnapshotFields } from '@/plugins/player/utils'
-import { isMpvActive } from '@/plugins/player/mpvPlayer'
+import { isAetherActive } from '@/plugins/player/aetherPlayer'
 import { formatPlayTime2 } from '@/utils/common'
 import { savePlayInfo } from '@/utils/data'
 import { throttleBackgroundTimer } from '@/utils/tools'
@@ -247,7 +247,7 @@ export default () => {
   const startUpdateTimeout = () => {
     if (!isAppForeground) return
     clearUpdateTimeout()
-    // 慢速校准 tick（1s；mpv 激活时 100ms，目标误差十几毫秒）：引擎真实位置重锚（快路径由原生 4Hz 位置事件驱动）+
+    // 慢速校准 tick（1s；AE 激活时 100ms，目标误差十几毫秒）：引擎真实位置重锚（快路径由原生 4Hz 位置事件驱动）+
     // 引擎状态/缓冲检测 + seek 生效窗口确认 + scrobble/播放记录/进度持久化。
     // 周期即控制中心歌词外推的最大漂移窗口，过大会表现为"同步一句停一会"
     //
@@ -260,11 +260,11 @@ export default () => {
     // 不依赖 JS 定时器。普通 setInterval 在后台被系统冻结（无唤醒、无断言），
     // 回前台后 handleAppForegroundChanged/syncFromEngine 会重锚，状态无残留。
     // 若将来让本 tick 承担后台工作，必须换回并在原生侧评估断言成本。
-    // mpv 激活时慢校准用 100ms，非 mpv 保持 1000ms。行内逐字由 audioClock 外推（毫秒级时间戳），
-    // 慢校准只做「引擎位置 → 锚点」与「行二分查表纠偏」。输出延迟补偿：mpv 桥没有暴露可靠的
-    // 输出延迟数（audio-delay 是用户设置、默认 0，不是实测延迟；AO 缓冲大小也非实测值），
-    // 没有可信的数可减，故不做补偿、不硬凑；锚点取桥往返中点时间，误差约 10-20ms，已在目标范围内。
-    const intervalMs = Platform.OS == 'ios' && isMpvActive() ? 100 : 1000
+    // AE 激活时慢校准用 100ms，非 AE 保持 1000ms。行内逐字由 audioClock 外推（毫秒级时间戳），
+    // 慢校准只做「引擎位置 → 锚点」与「行二分查表纠偏」。输出延迟补偿：AE 桥没有暴露可靠的
+    // 输出延迟数（没有实测的输出延迟可读），没有可信的数可减，故不做补偿、不硬凑；
+    // 锚点取桥往返中点时间，误差约 10-20ms，已在目标范围内。
+    const intervalMs = Platform.OS == 'ios' && isAetherActive() ? 100 : 1000
     updateTimeout = setInterval(() => {
       if (isDraggingNow()) return
       getCurrentTime()
@@ -367,6 +367,16 @@ export default () => {
   //   app_event.pause → core/lyric.pause 完成，与上游 waiting→pause 同构）
   // - paused/stopped → 快路径停发、缓冲解除（用户暂停经 app_event.pause → handlePause）
   onUnifiedPlayerEvent((event) => {
+    // AE seek 落地事件：原生 seekEvents .landed(renderedTime:) 到达即重锚，
+    // 不用等 200ms 重试链的第一拍。renderedTime 与 sourceTime 同轴，
+    // syncFromEngine 重新读桥位置（落地瞬间的位置 ≈ renderedTime），
+    // 全套守卫（代际/状态/seek 窗口/位置 0）照常生效。
+    if (event.type == 'seekLanded') {
+      const musicId = playerState.musicInfo.id
+      if (!musicId || !playerState.isPlay) return
+      syncFromEngine(musicId)
+      return
+    }
     if (event.type != 'state') return
     const musicId = playerState.musicInfo.id
     if (!musicId) return
