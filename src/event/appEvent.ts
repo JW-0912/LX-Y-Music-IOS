@@ -60,6 +60,13 @@ export class AppEvent extends Event {
   }
 
   /**
+   * 拖进度条时的手指目标时间预览（100ms 节流），让歌词行与显示时间跟随手指。
+   */
+  progressDragPreview(time: number) {
+    this.emit('progressDragPreview', time)
+  }
+
+  /**
    * 音频 seek 完成后，用实际落点让歌词引擎重新对齐。
    * 参考 Q-1515/lx-music-mobile ios-adaptation：歌词由引擎内部 ticker 自行推进，
    * seek 结束后必须显式通知歌词跳转到引擎真实位置，否则快进/快退后歌词与音频脱节。
