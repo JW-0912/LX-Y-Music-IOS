@@ -1,0 +1,582 @@
+// AetherPlayerModule.swift — DRAFT, NOT COMPILED, NOT VERIFIED IN CI
+//
+// AetherEngine-backed native player module for LX-Y Music (iOS), mirroring the
+// method surface of the mpv MpvPlayerModule that lives in AppDelegate.mm
+// (lines 7378-7811 at mpv-engine-ios-adapt @ 5619ca24), so the JS side only
+// needs a mechanical rename (mpv -> aether) plus the new `seekLanded` event.
+//
+// Place in: ios/LxMusicMobile/AetherPlayerModule.swift
+// Needs:    ios/LxMusicMobile/LxMusicMobile-Bridging-Header.h (this module's
+//           file is Swift; the bridging header is for Swift -> Obj-C imports,
+//           and AetherPlayerModuleBridge.m exposes the module to React Native)
+//           + SPM package AetherEngine 7.79.1 (see SPM-AE.md)
+//
+// API grounding — every AetherEngine call below comes from the official docs
+// read 2026-12-08 (main branch; README then showed 7.79.1, pin is 7.79.1 per user decision 2026-12-08):
+//   docs/guide.md  "Loading" / "Transport" / "Reading the session state" /
+//                  "Seeking" / "Time" / "Now Playing"
+//   docs/api.md    "How a load ends", "Seek events", "Now Playing and the
+//                  audio session", LoadOptions table (autoplay, volume)
+// Anything marked UNVERIFIED below was NOT in those docs and must be settled
+// by the first xcode-27 CI build, not by guessing.
+//
+// Design decisions (mirroring mpv behaviour where the app depends on it):
+// - One engine per app: `try AetherEngine()` once, kept for the app lifetime
+//   (guide: "One engine per app. Create it once and reuse it for every title").
+// - Audio-only load: `LoadOptions(audioOnly: true, httpHeaders: ..., autoplay: ...)`.
+// - Position: `clock.sourceTime` first (subtitle-grade PTS — the lyric clock
+//   reads this), `clock.currentTime` (~10 Hz) as fallback. This replaces mpv's
+//   audio-pts-first / time-pos-fallback pair.
+// - Buffered bar: `clock.bufferedPosition / duration` (guide: Time section).
+// - State mapping: AE `.seeking` -> "buffering" (mpv's state union has no
+//   seeking; a seek in flight is "not playing yet", same bucket mpv used for
+//   paused-for-cache). AE `.ended` is TERMINAL: seek rejected, play() cannot
+//   revive it — the module emits the mpv-shaped `ended` event and JS must
+//   re-`load()` (i.e. startAetherPlayback) for the next track, exactly like
+//   mpv's MPV_EVENT_END_FILE / EOF path.
+// - Selector contract: promise methods take the resolver as an UNLABELLED
+//   first parameter (`func pause(_ resolve: ..., rejecter: ...)`), so the
+//   Obj-C selector is `pause:rejecter:` — exactly what
+//   AetherPlayerModuleBridge.m declares. A labelled first `resolver:` would
+//   expose `pauseWithResolver:rejecter:` instead and the bridge would not link.
+
+//   `seekEvents` when the outcome is `.landed(renderedTime:)`. The lyric
+//   clock re-anchors directly on it instead of waiting for the 200 ms retry
+//   chain (see LYRIC-WIRING.md). No mpv equivalent existed.
+// - `load()` throws CancellationError when a newer load supersedes it: that is
+//   NOT a failure (api.md "How a load ends") — the wrapper swallows it and
+//   resolves, the newer load owns the session.
+// - Volume: `player.volume`, 0.0-1.0, a write before a session exists is
+//   remembered and applied at load (api.md). Same 0-1 scale as mpv.
+// - Rate: `player.setRate(_:)`, clamped to maxSupportedRate (3x audio-only).
+// - NO equalizer: AetherEngine has none (verified: full API search). The mpv
+//   af-filter equalizer code is dropped, not ported. User does not use EQ.
+// - Now Playing: the module does NOT set `ownsAudioNowPlaying` and does NOT
+//   call `setNowPlayingInfo` by default. LX-Y already owns Now Playing
+//   (its own nowPlaying.ts / remoteCommand.ts write MPNowPlayingInfoCenter and
+//   register remote commands); a second owner would fight over the same
+//   shared center. api.md: on the FFmpeg audio host, without the flag "the
+//   host drives Now Playing through the shared centers" — which is what LX-Y
+//   already does. There is a `setOwnsAudioNowPlaying` escape hatch below,
+//   default OFF, for the later decision (see PORT-PLAN.md open question Q4).
+// - JS polls position (getPosition), same as mpv: the module does NOT push a
+//   10 Hz position event; the 4 Hz fast path / 100 ms slow calibration in
+//   playProgress.ts keep polling.
+
+import AetherEngine
+import Combine
+import Foundation
+
+@objc(AetherPlayerModule)
+final class AetherPlayerModule: RCTEventEmitter {
+
+  // MARK: - State (mirrors MpvPlayerModule's cached fields)
+
+  private var engine: AetherEngine?
+  private var cancellables = Set<AnyCancellable>()
+  private var subscriptionsInstalled = false
+
+  private var currentState = "idle"
+  private var currentURL: String?
+  private var hasListeners = false
+  private var fileLoaded = false
+  private var lastKnownPosition: Double = 0
+  private var lastKnownDuration: Double = 0
+  private var currentVolume: Float = 1.0
+  private var currentRate: Float = 1.0
+  private var lastEmittedState: String?
+  private var loadGeneration = 0
+
+  // MARK: - RCTEventEmitter
+
+  override static func requiresMainQueueSetup() -> Bool { true }
+
+  override func supportedEvents() -> [String]! {
+    ["aether-player-event"]
+  }
+
+  override func startObserving() { hasListeners = true }
+  override func stopObserving() { hasListeners = false }
+
+  private func sendAetherEvent(_ body: [String: Any]) {
+    guard hasListeners else { return }
+    sendEvent(withName: "aether-player-event", body: body)
+  }
+
+  // MARK: - Engine lifecycle
+
+  /// Creates the single app-lifetime engine on first use. Throws if the
+  /// engine cannot be created (first `AetherEngine()` logs the FFmpeg line
+  /// `[FFmpeg] libavcodec 62.28.102, ...` — expected, see aether-verification.md).
+  private func ensureEngine() throws -> AetherEngine {
+    if let engine { return engine }
+    let created = try AetherEngine()
+    // UNVERIFIED: whether `AetherEngine()` must be called on the main actor.
+    // api.md has an "Isolation, and what runs off the main actor" section
+    // that was not re-read for this draft; the bridge calls this from a
+    // Task hopping to @MainActor (see openStream). If CI complains about
+    // isolation, move creation / subscription install to the right actor.
+    created.logTag = "lx-y-aether" // UNVERIFIED: `logTag` exists per api.md; exact spelling to confirm in CI.
+    engine = created
+    installSubscriptions(created)
+    return created
+  }
+
+  private func installSubscriptions(_ engine: AetherEngine) {
+    guard !subscriptionsInstalled else { return }
+    subscriptionsInstalled = true
+
+    // State -> mpv-shaped state/ended/error events.
+    engine.$state
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] state in self?.handleState(state) }
+      .store(in: &cancellables)
+
+    // Buffering: $playbackPhase .rebuffering surfaces as "buffering" even
+    // while $state stays .playing (mpv did this via paused-for-cache).
+    engine.$playbackPhase
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] phase in
+        guard let self else { return }
+        if case .rebuffering = phase {
+          self.emitStateIfChanged("buffering")
+        } else if self.currentState == "buffering" {
+          // Rebuffering ended: re-derive from $state on next state event;
+          // also refresh immediately from the cached state value.
+          self.emitStateIfChanged(self.mapState(engine.state))
+        }
+      }
+      .store(in: &cancellables)
+
+    // Seek landing: the lyric clock's direct re-anchor signal.
+    // SeekEvent is a struct: id, origin, target, departure, outcome
+    // (SeekEvent.Outcome: .began / .landed(renderedTime:) / .stalled /
+    // .superseded / .rejected(SeekEvent.Rejection)), isTerminal.
+    // (api.md "Seek events", read 2026-12-08.)
+    engine.seekEvents
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] event in
+        guard let self else { return }
+        if case .landed(let renderedTime) = event.outcome {
+          self.lastKnownPosition = renderedTime
+          self.sendAetherEvent([
+            "type": "seekLanded",
+            "position": renderedTime,
+            "duration": self.lastKnownDuration,
+          ])
+        }
+        // .stalled / .superseded / .rejected: no event. The JS-side seek
+        // window (2 s) + 200 ms retry chain in playProgress.ts keeps the
+        // progress bar frozen and re-anchors when the seek finally lands
+        // or the window expires — same as the mpv path.
+      }
+      .store(in: &cancellables)
+  }
+
+  // MARK: - State mapping
+
+  /// AE state -> mpv-shaped state string (the JS union is
+  /// 'idle' | 'loading' | 'playing' | 'paused' | 'buffering' | 'stopped').
+  /// UNVERIFIED: the enum type name `AetherEngine.State` is a guess — the docs
+  /// only show the case names (.idle/.loading/...). If CI says the type is
+  /// named differently (e.g. PlaybackState), change the two signatures that
+  /// use it (mapState, handleState).
+  private func mapState(_ state: AetherEngine.State) -> String {
+    switch state {
+    case .idle: return "idle"
+    case .loading: return "loading"
+    case .playing: return "playing"
+    case .paused: return "paused"
+    case .seeking: return "buffering" // no "seeking" in the JS union; a seek in flight waits like a buffer
+    case .ended: return "stopped"    // terminal: JS must load() again for the next track
+    case .error: return "paused"     // mirrors mpv: error emits state "paused" + an error event
+    }
+  }
+
+  private func emitStateIfChanged(_ state: String) {
+    guard state != lastEmittedState else { return }
+    lastEmittedState = state
+    currentState = state
+    sendAetherEvent([
+      "type": "state",
+      "state": state,
+      "position": lastKnownPosition,
+      "duration": lastKnownDuration,
+    ])
+  }
+
+  private func handleState(_ state: AetherEngine.State) {
+    switch state {
+    case .loading:
+      fileLoaded = false
+      lastEmittedState = nil
+      currentState = "loading"
+      sendAetherEvent([
+        "type": "state", "state": "loading",
+        "position": lastKnownPosition, "duration": lastKnownDuration,
+      ])
+    case .playing, .paused, .seeking:
+      fileLoaded = true
+      emitStateIfChanged(mapState(state))
+    case .ended:
+      fileLoaded = false
+      lastEmittedState = nil
+      currentState = "stopped"
+      // Position at the end is the duration; mpv reported lastKnownPosition.
+      lastKnownPosition = lastKnownDuration > 0 ? lastKnownDuration : lastKnownPosition
+      sendAetherEvent([
+        "type": "ended", "state": "stopped",
+        "position": lastKnownPosition, "duration": lastKnownDuration,
+        "success": true,
+      ])
+    case .error(let message):
+      fileLoaded = false
+      lastEmittedState = nil
+      currentState = "paused"
+      sendAetherEvent([
+        "type": "error", "message": message, "state": "paused",
+        "position": lastKnownPosition, "duration": lastKnownDuration,
+      ])
+    case .idle:
+      fileLoaded = false
+      emitStateIfChanged("idle")
+    }
+  }
+
+  // MARK: - Position (lyric clock reads this)
+
+  /// Current audible position: sourceTime first (subtitle-grade PTS),
+  /// currentTime (~10 Hz) as fallback. Mirrors mpv's audio-pts-first /
+  /// time-pos-fallback pair. Returns lastKnownPosition when nothing is
+  /// loaded yet — never a stale jump, never NaN.
+  private func readPosition() -> Double {
+    guard let engine else { return lastKnownPosition }
+    let source = engine.clock.sourceTime
+    if source.isFinite && source >= 0 {
+      lastKnownPosition = source
+      return source
+    }
+    let current = engine.clock.currentTime
+    if current.isFinite && current >= 0 {
+      lastKnownPosition = current
+      return current
+    }
+    return lastKnownPosition
+  }
+
+  private func readDuration() -> Double {
+    guard let engine else { return lastKnownDuration }
+    let duration = engine.duration
+    if duration.isFinite && duration > 0 {
+      lastKnownDuration = duration
+      return duration
+    }
+    return lastKnownDuration
+  }
+
+  // MARK: - Bridge methods (names mirror MpvPlayerModule 1:1)
+
+  /// openStream(url, headers, volume, rate, autoplay)
+  /// mpv parity: destroys any previous session first, resets position /
+  /// duration to 0, resolves when the load is accepted (NOT when playback
+  /// starts — load() returns once the session is ready).
+  /// Resume position: passed as load(startPosition:) — no post-load seek
+  /// needed (unlike mpv, which opened then seeked).
+  @objc func openStream(
+    _ urlString: String,
+    headers: [String: String],
+    volume: NSNumber,
+    rate: NSNumber,
+    autoplay: NSNumber,
+    startPosition: NSNumber,
+    resolver resolve: @escaping RCTPromiseResolveBlock,
+    rejecter reject: @escaping RCTPromiseRejectBlock
+  ) {
+    Task { @MainActor in
+      let generation = self.loadGeneration + 1
+      self.loadGeneration = generation
+      self.lastKnownPosition = 0
+      self.lastKnownDuration = 0
+      self.lastEmittedState = nil
+      self.currentState = "loading"
+      self.currentVolume = volume.floatValue
+      self.currentRate = rate.floatValue
+
+      let engine: AetherEngine
+      do {
+        engine = try self.ensureEngine()
+      } catch {
+        self.currentState = "idle"
+        reject("aether_create_failed", "Failed to create AetherEngine: \(error)", error)
+        return
+      }
+
+      // A previous session, if any, is torn down by the new load()
+      // (load replaces the session). An explicit stop() first keeps the
+      // state machine clean if the previous load is still in flight.
+      engine.stop()
+      self.currentURL = urlString
+      engine.volume = volume.doubleValue
+
+      guard let url = URL(string: urlString) else {
+        self.currentState = "idle"
+        reject("aether_invalid_url", "Invalid URL: \(urlString)", nil)
+        return
+      }
+
+      // UNVERIFIED (combined call): each piece is documented — load(url:),
+      // load(url:startPosition:), load(url:options: .init(audioOnly:,
+      // httpHeaders:, autoplay:)) — but the three-argument combined form
+      // load(url:startPosition:options:) was not seen verbatim in the docs.
+      // If CI rejects it, drop startPosition here and seek(to:) after load
+      // returns, like mpv did.
+      let resumeAt: Double? = startPosition.doubleValue > 0 ? startPosition.doubleValue : nil
+      do {
+        try await engine.load(
+          url: url,
+          startPosition: resumeAt,
+          options: .init(
+            audioOnly: true,
+            httpHeaders: headers,
+            autoplay: autoplay.boolValue
+          )
+        )
+        if generation != self.loadGeneration { return } // superseded by a newer openStream
+        self.fileLoaded = true
+        self.currentRate = rate.floatValue
+        engine.setRate(rate.doubleValue)
+        resolve(nil)
+      } catch is CancellationError {
+        // Superseded by a newer load() or stop(): not a failure, the
+        // successor owns the session. Resolve silently (api.md).
+        if generation == self.loadGeneration { resolve(nil) }
+      } catch {
+        if generation != self.loadGeneration { return }
+        self.fileLoaded = false
+        self.currentState = "idle"
+        // The failure is ALSO published as $state .error; JS counts the
+        // promise rejection once and lets the state event follow (api.md:
+        // "count a failure once"). resourceLoader falls back to TrackPlayer.
+        reject("aether_load_failed", "\(error)", error)
+      }
+    }
+  }
+
+  @objc func pause(
+    _ resolve: @escaping RCTPromiseResolveBlock,
+    rejecter reject: @escaping RCTPromiseRejectBlock
+  ) {
+    Task { @MainActor in
+      self.engine?.pause()
+      resolve(nil)
+    }
+  }
+
+  @objc func resume(
+    _ resolve: @escaping RCTPromiseResolveBlock,
+    rejecter reject: @escaping RCTPromiseRejectBlock
+  ) {
+    Task { @MainActor in
+      // .ended is terminal: play() cannot revive it (api.md). If the engine
+      // is ended, resume is a no-op here — JS must startAetherPlayback
+      // (load again) for the next track; the ended event already fired.
+      if let engine = self.engine, case .ended = engine.state {
+        resolve(nil)
+        return
+      }
+      self.engine?.play()
+      resolve(nil)
+    }
+  }
+
+  @objc func stop(
+    _ resolve: @escaping RCTPromiseResolveBlock,
+    rejecter reject: @escaping RCTPromiseRejectBlock
+  ) {
+    Task { @MainActor in
+      // stop() tears the session down to .idle and clears the Now Playing
+      // card (api.md). mpv's stop kept the handle; AE has no equivalent —
+      // both stop and reset end at stop() here, JS-side state differs.
+      self.engine?.stop()
+      resolve(nil)
+    }
+  }
+
+  @objc func reset(
+    _ resolve: @escaping RCTPromiseResolveBlock,
+    rejecter reject: @escaping RCTPromiseRejectBlock
+  ) {
+    Task { @MainActor in
+      self.engine?.stop()
+      self.loadGeneration += 1 // invalidate any in-flight load()
+      self.fileLoaded = false
+      self.lastEmittedState = nil
+      self.currentState = "idle"
+      self.currentURL = nil
+      resolve(nil)
+    }
+  }
+
+  @objc func seekTo(
+    _ position: NSNumber,
+    resolver resolve: @escaping RCTPromiseResolveBlock,
+    rejecter reject: @escaping RCTPromiseRejectBlock
+  ) {
+    Task { @MainActor in
+      guard let engine = self.engine else {
+        resolve(position)
+        return
+      }
+      if case .ended = engine.state {
+        // Terminal: seek is rejected by the engine. Resolve with the last
+        // known position so JS's seek guard does not treat this as a new
+        // target; the ended event already told JS to load the next track.
+        resolve(NSNumber(value: self.lastKnownPosition))
+        return
+      }
+      do {
+        // await seek(to:) returns when the seek lands; a seek during
+        // .loading is stashed and replayed by the engine (api.md #178).
+        try await engine.seek(to: position.doubleValue)
+        resolve(position)
+      } catch is CancellationError {
+        // Superseded by a newer seek/load: not a failure.
+        resolve(position)
+      } catch {
+        reject("aether_seek_failed", "\(error)", error)
+      }
+    }
+  }
+
+  @objc func setVolume(
+    _ volume: NSNumber,
+    resolver resolve: @escaping RCTPromiseResolveBlock,
+    rejecter reject: @escaping RCTPromiseRejectBlock
+  ) {
+    // volume 0.0-1.0, not clamped; a write before a session exists is
+    // remembered and applied at load (api.md) — so this works even when
+    // nothing is loaded yet, same as mpv remembering currentVolume.
+    currentVolume = volume.floatValue
+    engine?.volume = volume.doubleValue
+    resolve(nil)
+  }
+
+  @objc func setRate(
+    _ rate: NSNumber,
+    resolver resolve: @escaping RCTPromiseResolveBlock,
+    rejecter reject: @escaping RCTPromiseRejectBlock
+  ) {
+    // setRate clamps to maxSupportedRate (3x audio-only). While paused, a
+    // non-zero rate does not resume; it becomes the rate the next play()
+    // starts at (api.md #730) — same as mpv's speed property.
+    currentRate = rate.floatValue
+    engine?.setRate(rate.doubleValue)
+    resolve(nil)
+  }
+
+  @objc func getPosition(
+    _ resolve: @escaping RCTPromiseResolveBlock,
+    rejecter reject: @escaping RCTPromiseRejectBlock
+  ) {
+    // UNVERIFIED: whether clock.sourceTime / currentTime are readable
+    // synchronously off the main actor. The draft reads them on @MainActor
+    // (Task hop) to be safe; if the clock properties are main-actor
+    // isolated this is required, if not it is merely harmless.
+    Task { @MainActor in
+      resolve(NSNumber(value: self.readPosition()))
+    }
+  }
+
+  @objc func getBufferedPosition(
+    _ resolve: @escaping RCTPromiseResolveBlock,
+    rejecter reject: @escaping RCTPromiseRejectBlock
+  ) {
+    Task { @MainActor in
+      guard let engine = self.engine else {
+        resolve(NSNumber(value: self.lastKnownPosition))
+        return
+      }
+      // Buffer bar = bufferedPosition / duration (guide: Time section).
+      // Clamp to duration, mirroring the mpv controller's Math.min.
+      let buffered = engine.clock.bufferedPosition
+      let duration = self.readDuration()
+      if buffered.isFinite && buffered > 0 {
+        resolve(NSNumber(value: duration > 0 ? min(buffered, duration) : buffered))
+      } else if duration > 0 {
+        resolve(NSNumber(value: duration))
+      } else {
+        resolve(NSNumber(value: self.lastKnownPosition))
+      }
+    }
+  }
+
+  @objc func getDuration(
+    _ resolve: @escaping RCTPromiseResolveBlock,
+    rejecter reject: @escaping RCTPromiseRejectBlock
+  ) {
+    Task { @MainActor in
+      resolve(NSNumber(value: self.readDuration()))
+    }
+  }
+
+  @objc func getState(
+    _ resolve: @escaping RCTPromiseResolveBlock,
+    rejecter reject: @escaping RCTPromiseRejectBlock
+  ) {
+    Task { @MainActor in
+      // Prefer the live engine state over the cached string; fall back to
+      // the cache when no engine exists yet.
+      if let engine = self.engine {
+        resolve(self.mapState(engine.state))
+      } else {
+        resolve(self.currentState)
+      }
+    }
+  }
+
+  // MARK: - Now Playing opt-in (OFF by default — see header comment)
+
+  /// Turns AE's own Now Playing ownership on/off. Default OFF: LX-Y's own
+  /// nowPlaying.ts / remoteCommand.ts already own the shared center.
+  /// Only call after the "who owns Now Playing" decision (PORT-PLAN Q4).
+  /// Must be set before load() to take effect (guide: Now Playing).
+  @objc func setOwnsAudioNowPlaying(
+    _ enabled: NSNumber,
+    resolver resolve: @escaping RCTPromiseResolveBlock,
+    rejecter reject: @escaping RCTPromiseRejectBlock
+  ) {
+    Task { @MainActor in
+      guard let engine = try? self.ensureEngine() else {
+        reject("aether_create_failed", "Failed to create AetherEngine", nil)
+        return
+      }
+      engine.ownsAudioNowPlaying = enabled.boolValue
+      resolve(nil)
+    }
+  }
+
+  /// Stages title/artist/album (+artwork) identity for whichever route
+  /// load() picks. Elapsed, rate and duration come from the engine — do
+  /// NOT stage them (api.md). Pass an empty dictionary to clear.
+  /// NOT called by the JS draft: only wired up if Q4 decides AE owns Now
+  /// Playing. Signature of the dictionary per guide/api.md example:
+  /// `[MPMediaItemPropertyTitle: title, ...]` — the exact Swift parameter
+  /// type (`[String: Any]`) is UNVERIFIED and must be confirmed in CI.
+  @objc func setNowPlayingInfo(
+    _ info: [String: Any],
+    resolver resolve: @escaping RCTPromiseResolveBlock,
+    rejecter reject: @escaping RCTPromiseRejectBlock
+  ) {
+    Task { @MainActor in
+      guard let engine = self.engine else {
+        resolve(nil)
+        return
+      }
+      // UNVERIFIED: exact setNowPlayingInfo parameter type. The docs show
+      // a dictionary literal with MPMediaItemProperty* keys; if CI says the
+      // parameter is [MPMediaItemProperty: Any] (or similar), convert here.
+      engine.setNowPlayingInfo(info)
+      resolve(nil)
+    }
+  }
+}
