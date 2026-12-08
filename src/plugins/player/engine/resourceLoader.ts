@@ -15,11 +15,11 @@ import {
   loadTrackPlayerResource,
 } from '../trackPlayerCore'
 import {
-  getMpvTrackId,
-  resetMpvPlayback,
-  shouldUseMpvPlayer,
-  startMpvPlayback,
-} from '../mpvPlayer'
+  getAetherTrackId,
+  resetAetherPlayback,
+  shouldUseAetherPlayer,
+  startAetherPlayback,
+} from '../aetherPlayer'
 
 const resolveShouldAutoStart = (currentTrackIndex: number | null) => {
   if (currentTrackIndex != null) return true
@@ -48,17 +48,17 @@ export const loadPlaybackResource = async({
 
   const useNativeFlac = Platform.OS == 'ios' && await shouldUseNativeFlacPlayer(musicInfo, url, quality)
 
-  const useMpv = Platform.OS == 'ios' && await shouldUseMpvPlayer(musicInfo, url, quality)
+  const useAether = Platform.OS == 'ios' && await shouldUseAetherPlayer(musicInfo, url, quality)
 
-  if (useMpv) {
+  if (useAether) {
     global.lx.playerStatus.ignoreTrackPlayerLifecycle = true
     try {
       await TrackPlayer.reset().catch(async() => {
         await TrackPlayer.stop().catch(() => {})
       })
       clearTracks()
-      const playbackInfo = await startMpvPlayback(musicInfo, url, time, shouldAutoStart, quality ?? null)
-      global.lx.playerTrackId = getMpvTrackId()
+      const playbackInfo = await startAetherPlayback(musicInfo, url, time, shouldAutoStart, quality ?? null)
+      global.lx.playerTrackId = getAetherTrackId()
       ensureCurrentTrackMetadata({
         title: ('progress' in musicInfo ? musicInfo.metadata.musicInfo.name : musicInfo.name) ?? 'Unknow',
         artist: ('progress' in musicInfo ? musicInfo.metadata.musicInfo.singer : musicInfo.singer) ?? 'Unknow',
@@ -72,9 +72,9 @@ export const loadPlaybackResource = async({
       return
     } catch (err) {
       const errMsg = String((err as any)?.message ?? err)
-      toast(`mpv 启动失败→回退 TrackPlayer：${errMsg}`, 'long')
-      console.warn('[mpv] mpv 播放失败，回退到 TrackPlayer:', err)
-      await resetMpvPlayback().catch(() => {})
+      toast(`aether 启动失败→回退 TrackPlayer：${errMsg}`, 'long')
+      console.warn('[aether] aether 播放失败，回退到 TrackPlayer:', err)
+      await resetAetherPlayback().catch(() => {})
     } finally {
       global.lx.playerStatus.ignoreTrackPlayerLifecycle = false
     }
@@ -119,7 +119,7 @@ export const loadPlaybackResource = async({
   }
 
   if (Platform.OS == 'ios') {
-    await resetMpvPlayback().catch(() => {})
+    await resetAetherPlayback().catch(() => {})
     await resetNativeFlacPlayback().catch(() => {})
   }
 
