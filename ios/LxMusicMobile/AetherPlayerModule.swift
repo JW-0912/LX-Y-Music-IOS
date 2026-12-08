@@ -108,15 +108,13 @@ final class AetherPlayerModule: RCTEventEmitter {
   /// Creates the single app-lifetime engine on first use. Throws if the
   /// engine cannot be created (first `AetherEngine()` logs the FFmpeg line
   /// `[FFmpeg] libavcodec 62.28.102, ...` — expected, see aether-verification.md).
-  private func ensureEngine() throws -> AetherEngine {
+  @MainActor private func ensureEngine() throws -> AetherEngine {
     if let engine { return engine }
     let created = try AetherEngine()
-    // UNVERIFIED: whether `AetherEngine()` must be called on the main actor.
-    // api.md has an "Isolation, and what runs off the main actor" section
-    // that was not re-read for this draft; the bridge calls this from a
-    // Task hopping to @MainActor (see openStream). If CI complains about
-    // isolation, move creation / subscription install to the right actor.
-    created.logTag = "lx-y-aether" // UNVERIFIED: `logTag` exists per api.md; exact spelling to confirm in CI.
+    // AE 7.79.1: `AetherEngine()` init is main-actor-isolated (confirmed by
+    // CI 2026-12-08). This function is @MainActor; both call sites already
+    // hop to @MainActor (openStream, setOwnsAudioNowPlaying).
+    created.logTag = "lx-y-aether" // AE 7.79.1: `logTag` exists (CI 2026-12-08 only complained about actor isolation, not the property).
     engine = created
     installSubscriptions(created)
     return created
@@ -177,11 +175,10 @@ final class AetherPlayerModule: RCTEventEmitter {
 
   /// AE state -> mpv-shaped state string (the JS union is
   /// 'idle' | 'loading' | 'playing' | 'paused' | 'buffering' | 'stopped').
-  /// UNVERIFIED: the enum type name `AetherEngine.State` is a guess — the docs
-  /// only show the case names (.idle/.loading/...). If CI says the type is
-  /// named differently (e.g. PlaybackState), change the two signatures that
-  /// use it (mapState, handleState).
-  private func mapState(_ state: AetherEngine.State) -> String {
+  /// AE 7.79.1: the state enum is `AetherEngine.PlaybackState` (confirmed by
+  /// CI 2026-12-08 — `State` is not a member type). Case names
+  /// (.idle/.loading/...) are per the AE docs.
+  private func mapState(_ state: AetherEngine.PlaybackState) -> String {
     switch state {
     case .idle: return "idle"
     case .loading: return "loading"
@@ -205,7 +202,7 @@ final class AetherPlayerModule: RCTEventEmitter {
     ])
   }
 
-  private func handleState(_ state: AetherEngine.State) {
+  private func handleState(_ state: AetherEngine.PlaybackState) {
     switch state {
     case .loading:
       fileLoaded = false
