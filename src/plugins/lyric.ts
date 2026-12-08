@@ -14,6 +14,14 @@ const lxLyricParser = new LxLyricPlayer()
 // 逐字映射就绪钩子：setLyric 解析完逐字后触发，让组件侧刷新逐字快照（独立于行级 onSetLyric）。
 const wordMapHooks: Array<() => void> = []
 
+// 歌词 ticker 的提前量（ms）：必须与下面 lrc-file-parser 构造时的 offset 选项同值。
+// ticker 内部时钟 = 音频真实位置 + LYRIC_OFFSET_MS，所以它总比音频早约 100ms 亮起新行；
+// 行级探针（verifyLyricLineSync）与重锚立即落行（anchorLyric）查行时必须用同一把
+// 「ticker 时钟」（引擎时间 + LYRIC_OFFSET_MS），否则每个换行边界都会出现
+// 「ticker 先亮新行 → 探针按原始时间判定失步 → 硬拽回旧行 → 再切回新行」的翻跳。
+// 注意：不要把这里改成 0——提前亮词是刻意设计，改掉会让歌词看着晚半拍。
+const LYRIC_OFFSET_MS = 100
+
 const lrcTools = {
   isInited: false,
   lrc: null as Lyric | null,
@@ -36,7 +44,7 @@ const lrcTools = {
     this.lrc = new Lyric({
       onPlay: this.onPlay.bind(this),
       onSetLyric: this.onSetLyric.bind(this),
-      offset: 100, // offset time(ms), default is 150 ms
+      offset: LYRIC_OFFSET_MS, // offset time(ms), default is 150 ms
     })
   },
   onPlay(line: number, text: string) {
@@ -280,10 +288,13 @@ export const anchorLyric = (timeMs: number, isPlaying: boolean) => {
   // 触摸跟随（点歌词/拖进度条）时要立刻看到目标行、旧行立即失活，不能等。
   // 直接按时间二分查行并触发 onPlay；ticker 随后也会为同一行发一次 onPlay，
   // useLrcPlay 的去重会跳过，不会重复渲染。
+  // 查行必须用 ticker 时钟（目标时间 + LYRIC_OFFSET_MS）：lrc.play 启动的 ticker
+  // 内部时钟比音频快 LYRIC_OFFSET_MS；用原始时间查会在换行边界前 100ms 内查到旧行，
+  // 与 ticker 随后发的新行打架，造成翻跳。锚点目标本身（lrc.play 的入参）仍是原始时间，不变。
   try {
     const lines = lrcTools.currentLines
     if (lines.length) {
-      const idx = findLineIndexByTime(lines, timeMs)
+      const idx = findLineIndexByTime(lines, timeMs + LYRIC_OFFSET_MS)
       if (idx >= 0) lrcTools.onPlay(idx, lines[idx]?.text ?? '')
     }
   } catch {}
@@ -307,7 +318,10 @@ export const anchorLyric = (timeMs: number, isPlaying: boolean) => {
 export const verifyLyricLineSync = (engineTimeMs: number): boolean => {
   const lines = lrcTools.currentLines
   if (!lines.length) return false
-  const expected = findLineIndexByTime(lines, engineTimeMs)
+  // 必须按 ticker 时钟（引擎时间 + LYRIC_OFFSET_MS）推导应有行：ticker 本身就比音频
+  // 早 LYRIC_OFFSET_MS 亮行；用原始引擎时间查会在每个换行边界前 100ms 内误判失步，
+  // 把行硬拽回旧行，造成「新行 → 旧行 → 新行」的翻跳。
+  const expected = findLineIndexByTime(lines, engineTimeMs + LYRIC_OFFSET_MS)
   const actual = lrcTools.currentLineData.line
   if (expected === actual) return false
   if (expected === 0 && actual < 0) return false
