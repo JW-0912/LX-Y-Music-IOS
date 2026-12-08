@@ -4,6 +4,7 @@ import { NativeModules, Platform } from 'react-native'
 import settingState from '@/store/setting/state'
 import { seekToTime } from './seek'
 import { getMpvPlaybackDuration, isMpvActive } from './mpvPlayer'
+import { getAetherPlaybackDuration, isAetherActive } from './aetherPlayer'
 import { clearNowPlayingInfo, reportNowPlayingBridgeFailure, updateNowPlayingInfo } from '@/utils/nativeModules/nowPlaying'
 
 const list: LX.Player.Track[] = []
@@ -113,6 +114,7 @@ export const applyCurrentVolume = async() => {
 }
 
 export const getTrackDuration = async() => {
+  if (Platform.OS == 'ios' && isAetherActive()) return getAetherPlaybackDuration()
   if (Platform.OS == 'ios' && isMpvActive()) return getMpvPlaybackDuration()
   if (Platform.OS == 'ios' && typeof NativeTrackPlayerModule?.getDuration == 'function') {
     return NativeTrackPlayerModule.getDuration()

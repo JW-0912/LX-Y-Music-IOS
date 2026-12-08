@@ -5,6 +5,7 @@ import { updateMetaData } from './playList'
 import { initUnifiedPlayerEngine, onUnifiedPlayerEvent } from './engine'
 import { getNativeFlacTrackId, setNativeFlacRate, setNativeFlacVolume } from './nativeFlac'
 import { getMpvTrackId, isMpvActive, setMpvPlaybackRate, setMpvPlaybackVolume } from './mpvPlayer'
+import { isAetherActive } from './aetherPlayer'
 import { getPositionStamped, elapsedSnapshotFields, isEmpty, setStop } from './utils'
 import { exitApp } from '@/core/common'
 import { isGettingUrlIdGateActive, playNext, setMusicUrl } from '@/core/player/player'
@@ -253,7 +254,7 @@ export const initUnifiedPlayerController = () => {
   let lastLockLyricText = ''
   addPlayHook((_line, text) => {
     if (Platform.OS != 'ios') return
-    if (!isMpvActive()) return
+    if (!isAetherActive() && !isMpvActive()) return
     if (!settingState.setting['player.isShowBluetoothLyric']) return
     if (!playerState.musicInfo.id) return
     if (playerState.musicInfo.id != lastLockLyricSongId) {

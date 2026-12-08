@@ -22,6 +22,19 @@ import {
 } from './nativeFlac'
 import { onUnifiedPlayerEvent } from './engine'
 import {
+  getAetherPlaybackDuration,
+  getAetherPlaybackPosition,
+  getAetherPlaybackState,
+  isAetherActive,
+  pauseAetherPlayback,
+  resetAetherPlayback,
+  resumeAetherPlayback,
+  seekAetherPlayback,
+  setAetherPlaybackRate,
+  setAetherPlaybackVolume,
+  stopAetherPlayback,
+} from './aetherPlayer'
+import {
   getMpvPlaybackDuration,
   getMpvPlaybackPosition,
   getMpvPlaybackState,
@@ -59,12 +72,14 @@ const NativeTrackPlayerModule = NativeModules.TrackPlayerModule as {
 const emptyIdRxp = /\/\/default$/
 const tempIdRxp = /\/\/default$|\/\/default\/\/restorePlay$/
 export const isEmpty = (trackId = global.lx.playerTrackId) => {
+  if (Platform.OS == 'ios' && isAetherActive()) return false
   if (Platform.OS == 'ios' && isMpvActive()) return false
   if (Platform.OS == 'ios' && isNativeFlacActive()) return false
   // console.log(trackId)
   return !trackId || emptyIdRxp.test(trackId)
 }
 export const isTempId = (trackId = global.lx.playerTrackId) => {
+  if (Platform.OS == 'ios' && isAetherActive()) return false
   if (Platform.OS == 'ios' && isMpvActive()) return false
   if (Platform.OS == 'ios' && isNativeFlacActive()) return false
   return !trackId || tempIdRxp.test(trackId)
@@ -214,11 +229,13 @@ export const setResource = (musicInfo: LX.Player.PlayMusic, url: string, duratio
 }
 
 export const setPlay = async() => {
+  if (Platform.OS == 'ios' && isAetherActive()) return resumeAetherPlayback()
   if (Platform.OS == 'ios' && isMpvActive()) return resumeMpvPlayback()
   if (Platform.OS == 'ios' && isNativeFlacActive()) return resumeNativeFlacPlayback()
   return TrackPlayer.play()
 }
 export const getPosition = async() => {
+  if (Platform.OS == 'ios' && isAetherActive()) return getAetherPlaybackPosition()
   if (Platform.OS == 'ios' && isMpvActive()) return getMpvPlaybackPosition()
   if (Platform.OS == 'ios' && isNativeFlacActive()) return getNativeFlacPosition()
   return getAccuratePosition()
@@ -234,6 +251,15 @@ export const getPosition = async() => {
 // 根本不是 mpv 的位置：1s 慢校准拿到的就是错位置（或直接 reject，整轮校准悄悄
 // 跳过），歌词只能靠 lrc ticker 锚点外推一路漂，播着播着就差几秒，时快时慢。
 export const getPositionStamped = async(): Promise<StampedPosition> => {
+  if (Platform.OS == 'ios' && isAetherActive()) {
+    // AE 路径：原生 getPosition 已优先读 clock.sourceTime（字幕级 PTS，
+    // 正在出声的位置），fallback 是 clock.currentTime（~10 Hz）。
+    // ageMs 同 mpv 一样用桥往返/2 估——sourceTime 是 PTS 也不把 ageMs 写 0，
+    // 桥往返延迟还在，锚点取往返中点，误差约 10–20ms。
+    const startedAt = Date.now()
+    const position = await getAetherPlaybackPosition().catch(() => 0)
+    return { position, snapshotAt: 0, ageMs: (Date.now() - startedAt) / 2 }
+  }
   if (Platform.OS == 'ios' && isMpvActive()) {
     const startedAt = Date.now()
     const position = await getMpvPlaybackPosition().catch(() => 0)
@@ -262,6 +288,9 @@ export const getPlaybackEngineState = async(): Promise<'idle' | 'loading' | 'buf
   // “在播”，engineConfirmedPlaying 恒为 false，4Hz 快路径被门控挡住，
   // syncFromEngine（playing 事件重锚）重试 6 次后放弃，seek / 缓冲恢复的重锚
   // 全丢，歌词时钟失去所有校准来源。
+  if (Platform.OS == 'ios' && isAetherActive()) {
+    return getAetherPlaybackState().catch(() => 'playing' as const)
+  }
   if (Platform.OS == 'ios' && isMpvActive()) {
     return getMpvPlaybackState().catch(() => 'playing' as const)
   }
@@ -282,6 +311,7 @@ export const getPlaybackEngineState = async(): Promise<'idle' | 'loading' | 'buf
 }
 
 export const getDuration = async() => {
+  if (Platform.OS == 'ios' && isAetherActive()) return getAetherPlaybackDuration()
   if (Platform.OS == 'ios' && isMpvActive()) return getMpvPlaybackDuration()
   if (Platform.OS == 'ios' && isNativeFlacActive()) return getNativeFlacDuration()
   if (Platform.OS == 'ios' && typeof NativeTrackPlayerModule?.getDuration == 'function') {
@@ -290,6 +320,10 @@ export const getDuration = async() => {
   return TrackPlayer.getDuration()
 }
 export const setStop = async() => {
+  if (Platform.OS == 'ios' && isAetherActive()) {
+    global.lx.playerTrackId = ''
+    return stopAetherPlayback()
+  }
   if (Platform.OS == 'ios' && isMpvActive()) {
     global.lx.playerTrackId = ''
     return stopMpvPlayback()
@@ -304,22 +338,26 @@ export const setStop = async() => {
 export const setLoop = async(loop: boolean) => TrackPlayer.setRepeatMode(loop ? RepeatMode.Off : RepeatMode.Track)
 
 export const setPause = async() => {
+  if (Platform.OS == 'ios' && isAetherActive()) return pauseAetherPlayback()
   if (Platform.OS == 'ios' && isMpvActive()) return pauseMpvPlayback()
   if (Platform.OS == 'ios' && isNativeFlacActive()) return pauseNativeFlacPlayback()
   return TrackPlayer.pause()
 }
 // export const skipToNext = () => TrackPlayer.skipToNext()
 export const setCurrentTime = async(time: number) => {
+  if (Platform.OS == 'ios' && isAetherActive()) return seekAetherPlayback(time)
   if (Platform.OS == 'ios' && isMpvActive()) return seekMpvPlayback(time)
   if (Platform.OS == 'ios' && isNativeFlacActive()) return seekNativeFlacPlayback(time)
   return seekToTime(time)
 }
 export const setVolume = async(num: number) => {
+  if (Platform.OS == 'ios' && isAetherActive()) return setAetherPlaybackVolume(num)
   if (Platform.OS == 'ios' && isMpvActive()) return setMpvPlaybackVolume(num)
   if (Platform.OS == 'ios' && isNativeFlacActive()) return setNativeFlacVolume(num)
   return TrackPlayer.setVolume(num)
 }
 export const setPlaybackRate = async(num: number) => {
+  if (Platform.OS == 'ios' && isAetherActive()) return setAetherPlaybackRate(num)
   if (Platform.OS == 'ios' && isMpvActive()) return setMpvPlaybackRate(num)
   if (Platform.OS == 'ios' && isNativeFlacActive()) return setNativeFlacRate(num)
   return TrackPlayer.setRate(num)
@@ -365,6 +403,7 @@ export const migratePlayerCache = async() => {
 export const destroy = async() => {
   if (global.lx.playerStatus.isIniting || !global.lx.playerStatus.isInitialized) return
   try {
+    if (Platform.OS == 'ios') await resetAetherPlayback().catch(() => {})
     if (Platform.OS == 'ios') await resetMpvPlayback().catch(() => {})
     if (Platform.OS == 'ios') await resetNativeFlacPlayback().catch(() => {})
     await destroyTrackPlayerCore()
@@ -429,7 +468,11 @@ export const onStateChange = async(listener: (state: PlayStatus) => void) => {
         break
     }
   })
-  if (Platform.OS == 'ios' && isMpvActive()) {
+  if (Platform.OS == 'ios' && isAetherActive()) {
+    void getAetherPlaybackState().then((state) => {
+      listener(mapNativeFlacPlayStatus(state))
+    }).catch(() => {})
+  } else if (Platform.OS == 'ios' && isMpvActive()) {
     void getMpvPlaybackState().then((state) => {
       listener(mapNativeFlacPlayStatus(state))
     }).catch(() => {})
