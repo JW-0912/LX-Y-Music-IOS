@@ -1,6 +1,6 @@
 import { updateListMusics } from '@/core/list'
 import { isPendingRestorePlay, playNext } from '@/core/player/player'
-import { setMaxplayTime, setNowPlayTime } from '@/core/player/progress'
+import { setMaxplayTime, setNowPlayTime, setProgress } from '@/core/player/progress'
 import { getTimelineDuration } from '@/core/player/timeline'
 import { setCurrentTime, getDuration, getPosition, getPositionStamped, getPlaybackEngineState, elapsedSnapshotFields } from '@/plugins/player/utils'
 import { isMpvActive } from '@/plugins/player/mpvPlayer'
@@ -84,6 +84,11 @@ export default () => {
   // 快路径仅在慢路径确认引擎在播后启用；缓冲 hold / seek 窗口 / 拖动期间冻结。
   let engineConfirmedPlaying = false
   let isBufferingHold = false
+
+  // 切歌时新时长到达的歌：上次 getMaxTime 发过时长的 musicId。换歌后若只发 setMaxplayTime，
+  // 进度比 = 上一首残留的 nowPlayTime / 新时长，旧位置 > 新时长时比值 >1，进度条一下跳到
+  // 尾部再缩回起点。musicId 变化时必须用 setProgress(0, 新时长) 原子清零并发布时长。
+  let lastMaxTimeMusicId: string | null = null
 
   // —— 长暂停恢复意图 ——
   // 现象（2026-10-03 用户反馈）：音乐暂停久了再播放，歌词与音频不同步。
@@ -204,7 +209,19 @@ export default () => {
   const getMaxTime = async() => {
     const duration = await getDuration()
     const timelineDuration = getTimelineDuration(playerState.playMusicInfo.musicInfo, duration)
-    setMaxplayTime(timelineDuration)
+    // 切歌时新时长先到、旧进度（上一首的 nowPlayTime）还没清零：若只发 setMaxplayTime，
+    // 进度比 = 旧位置 / 新时长，旧位置 > 新时长时比值 >1，进度条一下跳到尾部再缩回起点。
+    // （切歌可能不发 stop 事件，handleStop 的清零走不到。）换歌（musicId 变化）时位置与
+    // 时长必须原子一起发：setProgress(0, 新时长)。同首恢复播放（暂停续播）不走这条——
+    // nowPlayTime 是正确的续播位置，只发时长。启动恢复时 store 的 nowPlayTime 本就是 0，
+    // 恢复位置走 restorePlayTime / seek 窗口，不受这条影响。
+    const maxTimeMusicId = playerState.musicInfo.id
+    if (maxTimeMusicId && maxTimeMusicId !== lastMaxTimeMusicId) {
+      lastMaxTimeMusicId = maxTimeMusicId
+      setProgress(0, timelineDuration)
+    } else {
+      setMaxplayTime(timelineDuration)
+    }
     updateScrobbleTotalTime(timelineDuration)
 
     if (playerState.playMusicInfo.musicInfo && 'source' in playerState.playMusicInfo.musicInfo && !playerState.playMusicInfo.musicInfo.interval) {
@@ -302,6 +319,22 @@ export default () => {
         return
       }
       if (engineState !== 'playing' || (seekTargetPosition != null && Date.now() < seekHoldUntil && stamped.position <= 1 && seekTargetPosition >= 2)) {
+        if (attempt < 6) {
+          clearSyncRetry()
+          syncRetryTimer = BackgroundTimer.setTimeout(() => {
+            syncRetryTimer = null
+            syncFromEngine(musicId, genAtCall, attempt + 1)
+          }, 200)
+        }
+        return
+      }
+      // seek 生效窗口内：与慢校准 getCurrentTime / 4Hz 快路径同一守卫——引擎可能仍回报
+      // seek 前的旧位置（seek 异步生效），此时绝不能发布、绝不能清窗口、绝不能重锚歌词；
+      // 否则旧位置会把进度条闪回旧点、把歌词拽回旧行（拖动整页闪、点进度条闪回旧点）。
+      // 200ms 后重试（有界 6 次，与上方重试同一链路），等 seek 落地或窗口过期再发布。
+      // 进度条冻结即由此保证：seek 发起时 setProgress 已把进度发到目标值，窗口内旧位置
+      // 被三条发布路径一致拦截、进不了 store，进度条目标值就钉在 seek 目标不动。
+      if (seekTargetPosition != null && Date.now() < seekHoldUntil && Math.abs(stamped.position - seekTargetPosition) >= 1.5) {
         if (attempt < 6) {
           clearSyncRetry()
           syncRetryTimer = BackgroundTimer.setTimeout(() => {

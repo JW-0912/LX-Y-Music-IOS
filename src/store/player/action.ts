@@ -56,7 +56,9 @@ export default {
   setMaxplayTime(time: number) {
     state.progress.maxPlayTime = time
     state.progress.maxPlayTimeStr = formatPlayTime2(time)
-    state.progress.progress = time ? state.progress.nowPlayTime / time : 0
+    // 进度比钳在 [0, 1]：切歌瞬间若 nowPlayTime 仍是上一首的旧位置、比值会 >1，
+    // 进度条直接满格。钳制只是兜底——真正修复在 playProgress.getMaxTime 的换歌原子清零。
+    state.progress.progress = time ? clamp01(state.progress.nowPlayTime / time) : 0
 
     global.state_event.playProgressChanged({ ...state.progress })
   },

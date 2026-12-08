@@ -254,6 +254,21 @@ export const findLineIndexByTime = (lines: Lines, time: number): number => {
 }
 
 /**
+ * 同 timestamp 行去重：把查行结果收敛到该 timestamp 组的最后一行。
+ * findLineIndexByTime 本就返回「最后一个 time <= 查询时间」的行（组内最后一行），
+ * 这里再显式收一遍，保证锚点/探针永远只亮组内唯一一行：切歌开头若多行署名行同
+ * timestamp，绝不因边界取整落到组内非最后一行、让上一行残留高亮。
+ * 与歌词 ticker 一致（ticker 内部时钟 +LYRIC_OFFSET_MS，同样落到组内最后一行）。
+ */
+const dedupeSameTimestampLine = (lines: Lines, idx: number): number => {
+  if (idx < 0 || idx >= lines.length) return idx
+  const t = lines[idx].time
+  let i = idx
+  while (i + 1 < lines.length && lines[i + 1].time === t) i++
+  return i
+}
+
+/**
  * 根据时间（ms）获取当前应高亮的歌词行文本。
  * 用于后台定时器在 JS 歌词 ticker 被节流时继续刷新 NowPlaying 歌词。
  */
@@ -294,7 +309,7 @@ export const anchorLyric = (timeMs: number, isPlaying: boolean) => {
   try {
     const lines = lrcTools.currentLines
     if (lines.length) {
-      const idx = findLineIndexByTime(lines, timeMs + LYRIC_OFFSET_MS)
+      const idx = dedupeSameTimestampLine(lines, findLineIndexByTime(lines, timeMs + LYRIC_OFFSET_MS))
       if (idx >= 0) lrcTools.onPlay(idx, lines[idx]?.text ?? '')
     }
   } catch {}
@@ -321,7 +336,7 @@ export const verifyLyricLineSync = (engineTimeMs: number): boolean => {
   // 必须按 ticker 时钟（引擎时间 + LYRIC_OFFSET_MS）推导应有行：ticker 本身就比音频
   // 早 LYRIC_OFFSET_MS 亮行；用原始引擎时间查会在每个换行边界前 100ms 内误判失步，
   // 把行硬拽回旧行，造成「新行 → 旧行 → 新行」的翻跳。
-  const expected = findLineIndexByTime(lines, engineTimeMs + LYRIC_OFFSET_MS)
+  const expected = dedupeSameTimestampLine(lines, findLineIndexByTime(lines, engineTimeMs + LYRIC_OFFSET_MS))
   const actual = lrcTools.currentLineData.line
   if (expected === actual) return false
   if (expected === 0 && actual < 0) return false
@@ -359,7 +374,10 @@ export const useLrcPlay = (autoUpdate = true) => {
     if (!autoUpdate) return
     const setLrcCallback: SetLyricHook = () => {
       lastLrcRef.current = { line: -1, text: '' }
-      setLrcInfo({ line: 0, text: '' })
+      // 新歌词就绪时先清高亮（无行高亮），不要默认亮第 0 行：切歌开头若第 0 行只是
+      // 署名行、锚点实际落在同 timestamp 组的后一行，先亮第 0 行会造成开头两行同时亮；
+      // 锚点（anchorLyric）随后立即把正确行亮起。-1 与 0 在探针里视为一致，不会误判失步。
+      setLrcInfo({ line: -1, text: '' })
     }
     const playCallback: PlayHook = (line, text) => {
       // 行未变化（仅进度重锚回弹）时跳过，避免每拍重渲染整张歌词列表。
