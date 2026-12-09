@@ -376,23 +376,29 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
     // 非强制 + 同一行 + 当前行已在可视舒适区内（距目标 < 15% 视高）则跳过本次滚动（防抖动）；
     // 跨行切换 / 强制场景无条件滚动到中央，保证高亮行与音频同步且居中。
     if (!force && !lineChanged && Math.abs(targetOffset - scrollYRef.current) < listHeight * 0.15) return
-    try {
-      // force=true（切回歌词页 / 切歌 / 初次加载 / 拖动 / 点击）时立即定位，不用动画，避免高亮行“姗姗来迟”。
-      flatListRef.current.scrollToOffset({ offset: targetOffset, animated: !force })
       lastScrolledLineRef.current = index
+    if (force) {
+      // force=true（切回歌词页 / 切歌 / 初次加载 / 拖动 / 点击）时立即定位，不用动画，避免高亮行“姗姗来迟”。
+      try {
+        flatListRef.current.scrollToOffset({ offset: targetOffset, animated: false })
+      } catch { }
       // force 瞬时定位后把平滑跟随值直接对齐目标：连续滚动循环从同一基准出发，
-      // 不会把列表拽回旧位置。非 force（动画滚动）不改动跟随值，交给循环平滑收敛。
-      if (force) {
-        smoothOffsetRef.current = targetOffset
-        lastWrittenOffsetRef.current = targetOffset
-        // 硬跳定位后取消进行中的切行滑动，否则下一帧会被滑动轨迹拉回旧位置；
-        // 同时把“上一次滚动到的行”对齐，避免下一帧把这次硬跳当成切行再滑一次。
-        glideStartTsRef.current = -1
-        lastContinuousIndexRef.current = index
-      }
-    } catch { }
+      // 不会把列表拽回旧位置。
+      smoothOffsetRef.current = targetOffset
+      lastWrittenOffsetRef.current = targetOffset
+      // 硬跳定位后取消进行中的切行滑动，否则下一帧会被滑动轨迹拉回旧位置；
+      // 同时把“上一次滚动到的行”对齐，避免下一帧把这次硬跳当成切行再滑一次。
+      glideStartTsRef.current = -1
+      lastContinuousIndexRef.current = index
+      pendingGlideToRef.current = null
+    } else {
+      // 非 force（行高测量回正等）：绝不再发原生 animated 滚动——它与连续滚动
+      // 循环的逐帧写偏移是两个互不知情的驱动源，同帧把列表写到两个位置，
+      // 快速切行时表现为重影闪烁。改为把目标交给循环：下一帧起一段 glide
+      // 平滑滑过去，全程只有循环一个驱动源。
+      pendingGlideToRef.current = targetOffset
+    }
   }, [lyricLines, pagerHeight])
-
   // 连续平滑滚动：每帧把「当前高亮行」精确居中。
   // 目标行一律取高亮行本身（lineRef.current.line，与行着色同一个来源）：
   // 原先这里用 audioClock 另算一个行号，两处时间基准不同，换行边界附近会出现
@@ -407,6 +413,10 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
   const glideFromRef = useRef(0)
   const glideToRef = useRef(0)
   const glideStartTsRef = useRef(-1)
+  // 外部回正请求（handleScrollToActive 非 force 路径）：只登记目标偏移，由连续
+  // 滚动循环在下一帧消费并起一段 glide。绝不由 handleScrollToActive 直接发
+  // 原生 animated 滚动——那会与循环的逐帧写偏移构成两个驱动源（见该函数注释）。
+  const pendingGlideToRef = useRef<number | null>(null)
   // 切行滑动时长。原先切行后用「指数速率 12/s → 40/s」追：40/s 单帧就吃掉 47% 的距离，
   // 观感是“顿一下再猛追”。改成固定时长的 easeInOut 滑动后，起步/收尾都平缓、中段略快，
   // 每帧位移连续变化，整段看起来才是平滑地滑上去（行高越大越明显）。
@@ -437,6 +447,18 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
       glideFromRef.current = smoothOffsetRef.current
       glideToRef.current = continuousOffset
       glideStartTsRef.current = ts
+    }
+    // 外部回正请求（handleScrollToActive 非 force 路径）：以当前位置为起点滑向
+    // 请求目标。目标与循环自身的居中目标同源同值，滑动结束后由指数平滑收敛，
+    // 不会互相打架。请求只消费一次。
+    if (pendingGlideToRef.current != null) {
+      const pendingTarget = pendingGlideToRef.current
+      pendingGlideToRef.current = null
+      if (Math.abs(pendingTarget - smoothOffsetRef.current) >= 0.5) {
+        glideFromRef.current = smoothOffsetRef.current
+        glideToRef.current = pendingTarget
+        glideStartTsRef.current = ts
+      }
     }
     const dt = lastFrameTsRef.current > 0 ? Math.min(Math.max((ts - lastFrameTsRef.current) / 1000, 0.001), 0.05) : 0.016
     lastFrameTsRef.current = ts
