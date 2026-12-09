@@ -175,10 +175,12 @@ final class AetherPlayerModule: RCTEventEmitter {
 
   /// AE state -> mpv-shaped state string (the JS union is
   /// 'idle' | 'loading' | 'playing' | 'paused' | 'buffering' | 'stopped').
-  /// AE 7.79.1: the state enum is `AetherEngine.PlaybackState` (confirmed by
-  /// CI 2026-12-08 — `State` is not a member type). Case names
+  /// AE 7.79.1: the state enum is the module-level `PlaybackState`
+  /// (PlayerState.swift — NOT nested in the AetherEngine class; CI
+  /// 2026-12-10: 'PlaybackState' is not a member type of class
+  /// 'AetherEngine.AetherEngine'). Case names
   /// (.idle/.loading/...) are per the AE docs.
-  private func mapState(_ state: AetherEngine.PlaybackState) -> String {
+  private func mapState(_ state: PlaybackState) -> String {
     switch state {
     case .idle: return "idle"
     case .loading: return "loading"
@@ -202,7 +204,7 @@ final class AetherPlayerModule: RCTEventEmitter {
     ])
   }
 
-  private func handleState(_ state: AetherEngine.PlaybackState) {
+  private func handleState(_ state: PlaybackState) {
     switch state {
     case .loading:
       fileLoaded = false
