@@ -23,20 +23,16 @@
 // - Event name: the Swift module emits `aether-player-event`; JS subscribes
 //   to exactly that string (mirrors `mpv-player-event`).
 //
-// UNVERIFIED: Swift/Obj-C bridging details (whether RCT_EXTERN_METHOD with
-// NSDictionary/NSNumber parameters bridges cleanly from the Swift signatures
-// as written, and whether the generated -Swift.h import name is
-// "LxMusicMobile-Swift.h"). First xcode-27 CI build settles this; the
-// fallback is to move the method bodies into this .m file as a thin Obj-C
-// wrapper that calls into Swift, or to write the whole module in Obj-C++
-// with AE called through a small Swift shim.
+// CI 2026-12-10: this file must NOT import "LxMusicMobile-Swift.h" — the
+// generated header already declares @interface AetherPlayerModule, and
+// RCT_EXTERN_MODULE below declares it again (duplicate interface
+// definition). The standard RN Swift-module pattern is: bridge .m declares
+// RCT_EXTERN_MODULE/METHOD only, and never imports the -Swift.h.
+// RCT_EXTERN_METHOD bridging of NSDictionary/NSNumber parameters from the
+// Swift signatures as written is still being settled by CI.
 
 #import <React/RCTBridgeModule.h>
 #import <React/RCTEventEmitter.h>
-
-// The generated header exposing Swift classes to Objective-C.
-// Product module name is the target/product name: LxMusicMobile.
-#import "LxMusicMobile-Swift.h"
 
 @interface RCT_EXTERN_MODULE(AetherPlayerModule, RCTEventEmitter)
 
