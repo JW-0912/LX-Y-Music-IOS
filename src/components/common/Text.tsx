@@ -102,7 +102,7 @@ export interface AnimatedColorTextProps extends _AnimatedTextProps {
    */
   duration?: number
 }
-export const AnimatedColorText = ({ style, size = 15, opacity: _opacity, color: _color, duration, children, ...props }: AnimatedColorTextProps) => {
+const AnimatedColorTextAnimated = ({ style, size = 15, opacity: _opacity, color: _color, duration, children, ...props }: AnimatedColorTextProps) => {
   const theme = useTheme()
   const textShadow = useTextShadow()
 
@@ -132,4 +132,33 @@ export const AnimatedColorText = ({ style, size = 15, opacity: _opacity, color: 
   }, style as TextStyle)
 
   return <Animated.Text style={style} {...props}>{children}</Animated.Text>
+}
+
+// duration === 0 的静态变体：歌词行高亮要求瞬时落色，但 useAnimateColor /
+// useAnimateNumber 即使 duration=0 也要走一遍 Animated.Value + rAF 回写，快速
+// 换行时动画状态会与逻辑高亮行脱节（2026-12-10 真机实测：三行同时亮绿）。
+// duration=0 时改走普通 Text 静态渲染，颜色/透明度直接来自 props，没有动画
+// 状态可脱节；默认 800ms 的主题过渡路径不受影响。
+const StaticColorText = ({ style, size = 15, opacity, color: _color, children, ...props }: AnimatedColorTextProps) => {
+  const theme = useTheme()
+  const textShadow = useTextShadow()
+  style = StyleSheet.compose(textShadow ? {
+    textShadowColor: theme['c-primary-dark-300-alpha-800'],
+    textShadowOffset: { width: 0.2, height: 0.2 },
+    textShadowRadius: 2,
+    fontSize: setSpText(size),
+    color: _color ?? theme['c-font'],
+    opacity: opacity ?? 1,
+  } : {
+    fontSize: setSpText(size),
+    color: _color ?? theme['c-font'],
+    opacity: opacity ?? 1,
+  }, style as TextStyle)
+
+  return <Text style={style} {...props}>{children}</Text>
+}
+
+export const AnimatedColorText = ({ duration, ...rest }: AnimatedColorTextProps) => {
+  if (duration === 0) return <StaticColorText {...rest} />
+  return <AnimatedColorTextAnimated duration={duration} {...rest} />
 }
