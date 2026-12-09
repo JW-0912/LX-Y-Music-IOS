@@ -330,16 +330,17 @@ final class AetherPlayerModule: RCTEventEmitter {
       // load(url:startPosition:), load(url:options: .init(audioOnly:,
       // httpHeaders:, autoplay:)) — but the three-argument combined form
       // load(url:startPosition:options:) was not seen verbatim in the docs.
-      // If CI rejects it, drop startPosition here and seek(to:) after load
-      // returns, like mpv did.
+            // CI 2026-12-10: the combined load(url:startPosition:options:) form
+      // is accepted; LoadOptions' memberwise init wants httpHeaders
+      // before audioOnly (declaration order in AE's PlayerState.swift).
       let resumeAt: Double? = startPosition.doubleValue > 0 ? startPosition.doubleValue : nil
       do {
         try await engine.load(
           url: url,
           startPosition: resumeAt,
           options: .init(
-            audioOnly: true,
             httpHeaders: headers,
+            audioOnly: true,
             autoplay: autoplay.boolValue
           )
         )
@@ -459,7 +460,12 @@ final class AetherPlayerModule: RCTEventEmitter {
     // remembered and applied at load (api.md) — so this works even when
     // nothing is loaded yet, same as mpv remembering currentVolume.
     currentVolume = volume.floatValue
-    engine?.volume = volume.floatValue
+    if let engine {
+      // volume is @MainActor-isolated in AE 7.79.1 (CI 2026-12-10).
+      Task { @MainActor in
+        engine.volume = volume.floatValue
+      }
+    }
     resolve(nil)
   }
 
@@ -472,7 +478,12 @@ final class AetherPlayerModule: RCTEventEmitter {
     // non-zero rate does not resume; it becomes the rate the next play()
     // starts at (api.md #730) — same as mpv's speed property.
     currentRate = rate.floatValue
-    engine?.setRate(rate.floatValue)
+    if let engine {
+      // setRate is @MainActor-isolated in AE 7.79.1 (CI 2026-12-10).
+      Task { @MainActor in
+        engine.setRate(rate.floatValue)
+      }
+    }
     resolve(nil)
   }
 
