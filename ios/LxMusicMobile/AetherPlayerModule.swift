@@ -28,9 +28,9 @@
 //   reads this), `clock.currentTime` (~10 Hz) as fallback. This replaces mpv's
 //   audio-pts-first / time-pos-fallback pair.
 // - Buffered bar: `clock.bufferedPosition / duration` (guide: Time section).
-// - State mapping: AE `.seeking` -> "buffering" (mpv's state union has no
-//   seeking; a seek in flight is "not playing yet", same bucket mpv used for
-//   paused-for-cache). AE `.ended` is TERMINAL: seek rejected, play() cannot
+// - State mapping: AE `.seeking` emits NO state event (a seek in flight
+//   is not buffering; the pre-seek state stays reported, and the landing
+//   is signaled by seekEvents .landed - see handleState). AE `.ended` is TERMINAL: seek rejected, play() cannot
 //   revive it — the module emits the mpv-shaped `ended` event and JS must
 //   re-`load()` (i.e. startAetherPlayback) for the next track, exactly like
 //   mpv's MPV_EVENT_END_FILE / EOF path.
@@ -189,7 +189,7 @@ final class AetherPlayerModule: RCTEventEmitter {
     case .loading: return "loading"
     case .playing: return "playing"
     case .paused: return "paused"
-    case .seeking: return "buffering" // no "seeking" in the JS union; a seek in flight waits like a buffer
+    case .seeking: return "buffering" // unreachable via handleState (seeking emits no event); defensive fallback only
     case .ended: return "stopped"    // terminal: JS must load() again for the next track
     case .error: return "paused"     // mirrors mpv: error emits state "paused" + an error event
     }
@@ -217,10 +217,20 @@ final class AetherPlayerModule: RCTEventEmitter {
         "type": "state", "state": "loading",
         "position": lastKnownPosition, "duration": lastKnownDuration,
       ])
-    case .playing, .paused, .seeking:
+    case .playing, .paused:
       fileLoaded = true
       emitStateIfChanged(mapState(state))
-    case .ended:
+  case .seeking:
+      // A seek in flight is NOT buffering. Mapping .seeking to "buffering"
+      // made every seek run the full network-buffering cascade on the JS
+      // side (lyric ticker freeze via waiting->pause, buffer watchdog,
+      
+    // pull-back second seek, progress snap-back). Emit nothing: the
+      // pre-seek state (playing/paused) stays reported, the landing is
+      // signaled by seekEvents .landed, and real rebuffering still
+      // surfaces via $playbackPhase .rebuffering -> "buffering".
+      fileLoaded = true
+      case .ended:
       fileLoaded = false
       lastEmittedState = nil
       currentState = "stopped"
