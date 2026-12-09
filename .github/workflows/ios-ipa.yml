@@ -23,9 +23,9 @@ permissions:
 jobs:
   build-ios-ipa:
     name: iOS IPA
-        # AE 7.79.1 无 Xcode 27 专属代码（上游有 xcode26-compat CI）；xcode-27 是 preview 镜像、
-        # 容量不足长期排队被取消，故改用 macos-26（Xcode 26）构建，2026-12-09 切换。
-        runs-on: macos-26
+    # AE 7.79.1 无 Xcode 27 专属代码（上游有 xcode26-compat CI）；xcode-27 是 preview 镜像、
+    # 容量不足长期排队被取消，故改用 macos-26（Xcode 26）构建，2026-12-09 切换。
+    runs-on: macos-26
     env:
       NO_FLIPPER: 1
       IOS_SCHEME: LxMusicMobile
