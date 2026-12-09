@@ -1,0 +1,77 @@
+workflows:
+  ios-unsigned:
+    name: Build iOS IPA (unsigned)
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      xcode: 26.0
+      node: 18.17.0
+      vars:
+        NO_FLIPPER: "1"
+        IOS_SCHEME: LxMusicMobile
+        IOS_WORKSPACE: ios/LxMusicMobile.xcworkspace
+        IOS_BUNDLE_IDENTIFIER: com.LX-YMusic.shuhao
+        DERIVED_DATA_PATH: build/DerivedData
+        ARCHIVE_PATH: build/LxMusicMobile.xcarchive
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: aether-engine
+          include: true
+    scripts:
+      - name: Install dependencies
+        script: npm ci
+      - name: Eslint check
+        script: npm run lint
+      - name: I18n key check
+        script: npm run lint:i18n
+      - name: TypeScript check
+        script: npm run typecheck
+      - name: Sim contract checks
+        script: npm run sim
+      - name: Install CocoaPods dependencies
+        script: |
+          cd ios
+          for attempt in 1 2 3; do
+            pod install --repo-update && break
+            echo "pod install failed (attempt $attempt/3), retrying in 15s..."
+            sleep 15
+            if [ "$attempt" = "3" ]; then exit 1; fi
+          done
+      - name: Read package version (date-based)
+        script: |
+          PACKAGE_VERSION=$(date +%Y%m%d%H%M)
+          echo "PACKAGE_VERSION=$PACKAGE_VERSION" >> $CM_ENV
+          echo "PACKAGE_VERSION_CODE=$PACKAGE_VERSION" >> $CM_ENV
+      - name: Build unsigned iOS app
+        script: |
+          mkdir -p build
+          set -o pipefail
+          export SOURCEMAP_FILE="$CM_BUILD_DIR/build/main.jsbundle.map"
+          xcodebuild \
+            -workspace "$IOS_WORKSPACE" \
+            -scheme "$IOS_SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$DERIVED_DATA_PATH" \
+            PRODUCT_BUNDLE_IDENTIFIER="$IOS_BUNDLE_IDENTIFIER" \
+            MARKETING_VERSION="$PACKAGE_VERSION" \
+            CURRENT_PROJECT_VERSION="$PACKAGE_VERSION_CODE" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            clean build 2>&1 | tee build/xcodebuild.log
+      - name: Package unsigned IPA
+        script: |
+          APP_PATH="$(find "$DERIVED_DATA_PATH/Build/Products/Release-iphoneos" -maxdepth 1 -name '*.app' -print -quit)"
+          test -n "$APP_PATH"
+          rm -rf build/Payload
+          mkdir -p build/Payload
+          cp -R "$APP_PATH" build/Payload/
+          IPA_NAME="LX-Y Music-v${PACKAGE_VERSION}-ios-unsigned.ipa"
+          (cd build && zip -qry "$IPA_NAME" Payload)
+    artifacts:
+      - build/*.ipa
+      - build/xcodebuild.log
+      - build/main.jsbundle.map
