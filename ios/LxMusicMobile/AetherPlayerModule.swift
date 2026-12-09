@@ -46,9 +46,9 @@
 // - `load()` throws CancellationError when a newer load supersedes it: that is
 //   NOT a failure (api.md "How a load ends") — the wrapper swallows it and
 //   resolves, the newer load owns the session.
-// - Volume: `player.volume`, 0.0-1.0, a write before a session exists is
+// - Volume: `engine.volume` (Float), 0.0-1.0, a write before a session exists is
 //   remembered and applied at load (api.md). Same 0-1 scale as mpv.
-// - Rate: `player.setRate(_:)`, clamped to maxSupportedRate (3x audio-only).
+// - Rate: `engine.setRate(_:)` (Float), clamped to maxSupportedRate (3x audio-only).
 // - NO equalizer: AetherEngine has none (verified: full API search). The mpv
 //   af-filter equalizer code is dropped, not ported. User does not use EQ.
 // - Now Playing: the module does NOT set `ownsAudioNowPlaying` and does NOT
@@ -120,7 +120,7 @@ final class AetherPlayerModule: RCTEventEmitter {
     return created
   }
 
-  private func installSubscriptions(_ engine: AetherEngine) {
+  @MainActor private func installSubscriptions(_ engine: AetherEngine) {
     guard !subscriptionsInstalled else { return }
     subscriptionsInstalled = true
 
@@ -141,7 +141,10 @@ final class AetherPlayerModule: RCTEventEmitter {
         } else if self.currentState == "buffering" {
           // Rebuffering ended: re-derive from $state on next state event;
           // also refresh immediately from the cached state value.
-          self.emitStateIfChanged(self.mapState(engine.state))
+          // Delivered on the main queue via receive(on: .main), so the
+          // main actor is already held when this sink runs.
+          let liveState = MainActor.assumeIsolated { engine.state }
+          self.emitStateIfChanged(self.mapState(liveState))
         }
       }
       .store(in: &cancellables)
@@ -248,7 +251,7 @@ final class AetherPlayerModule: RCTEventEmitter {
   /// currentTime (~10 Hz) as fallback. Mirrors mpv's audio-pts-first /
   /// time-pos-fallback pair. Returns lastKnownPosition when nothing is
   /// loaded yet — never a stale jump, never NaN.
-  private func readPosition() -> Double {
+  @MainActor private func readPosition() -> Double {
     guard let engine else { return lastKnownPosition }
     let source = engine.clock.sourceTime
     if source.isFinite && source >= 0 {
@@ -263,7 +266,7 @@ final class AetherPlayerModule: RCTEventEmitter {
     return lastKnownPosition
   }
 
-  private func readDuration() -> Double {
+  @MainActor private func readDuration() -> Double {
     guard let engine else { return lastKnownDuration }
     let duration = engine.duration
     if duration.isFinite && duration > 0 {
@@ -315,7 +318,7 @@ final class AetherPlayerModule: RCTEventEmitter {
       // state machine clean if the previous load is still in flight.
       engine.stop()
       self.currentURL = urlString
-      engine.volume = volume.doubleValue
+      engine.volume = volume.floatValue
 
       guard let url = URL(string: urlString) else {
         self.currentState = "idle"
@@ -343,7 +346,7 @@ final class AetherPlayerModule: RCTEventEmitter {
         if generation != self.loadGeneration { return } // superseded by a newer openStream
         self.fileLoaded = true
         self.currentRate = rate.floatValue
-        engine.setRate(rate.doubleValue)
+        engine.setRate(rate.floatValue)
         resolve(nil)
       } catch is CancellationError {
         // Superseded by a newer load() or stop(): not a failure, the
@@ -456,7 +459,7 @@ final class AetherPlayerModule: RCTEventEmitter {
     // remembered and applied at load (api.md) — so this works even when
     // nothing is loaded yet, same as mpv remembering currentVolume.
     currentVolume = volume.floatValue
-    engine?.volume = volume.doubleValue
+    engine?.volume = volume.floatValue
     resolve(nil)
   }
 
@@ -469,7 +472,7 @@ final class AetherPlayerModule: RCTEventEmitter {
     // non-zero rate does not resume; it becomes the rate the next play()
     // starts at (api.md #730) — same as mpv's speed property.
     currentRate = rate.floatValue
-    engine?.setRate(rate.doubleValue)
+    engine?.setRate(rate.floatValue)
     resolve(nil)
   }
 
@@ -477,10 +480,10 @@ final class AetherPlayerModule: RCTEventEmitter {
     _ resolve: @escaping RCTPromiseResolveBlock,
     rejecter reject: @escaping RCTPromiseRejectBlock
   ) {
-    // UNVERIFIED: whether clock.sourceTime / currentTime are readable
-    // synchronously off the main actor. The draft reads them on @MainActor
-    // (Task hop) to be safe; if the clock properties are main-actor
-    // isolated this is required, if not it is merely harmless.
+    // CI 2026-12-10: clock.sourceTime / currentTime (and clock itself)
+    // ARE main-actor isolated in AE 7.79.1 — the @MainActor Task hop
+    // here and the @MainActor on readPosition()/readDuration() are
+    // required, not just safe.
     Task { @MainActor in
       resolve(NSNumber(value: self.readPosition()))
     }
