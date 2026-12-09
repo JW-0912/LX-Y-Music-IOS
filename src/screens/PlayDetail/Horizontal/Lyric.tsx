@@ -184,6 +184,7 @@ export default () => {
   const glideFromRef = useRef(0)
   const glideToRef = useRef(0)
   const glideStartTsRef = useRef(-1)
+  const pendingGlideToRef = useRef<number | null>(null)
   // 切行滑动时长：固定时长 + easeInOut，起步/收尾平缓、每帧位移连续（原先 40/s 的指数逼近
   // 单帧就吃掉 47% 距离，观感是“顿一下再猛追”，行高越大越明显）。
   const LINE_CHANGE_GLIDE_MS = 180
@@ -300,22 +301,22 @@ export default () => {
       // 同时把“上一次滚动到的行”对齐，避免下一帧把这次硬跳当成切行再滑一次。
       glideStartTsRef.current = -1
       lastContinuousIndexRef.current = index
-      lastScrolledLineRef.current = index
+            lastScrolledLineRef.current = index
+      pendingGlideToRef.current = null
     } else {
-      // 与竖屏同一策略：非 force 只在「换了行」或「离目标超过 15% 视高」时才滚动，且用原生
-      // animated 滚动（后续任一写偏移都会自然接管，不会互相打架）。
+      // 非 force 只在「换了行」或「离目标超过 15% 视高」时才滚动。
       //
       // 横屏此前走 utils/scroll 的 JS 逐帧动画（setTimeout 5ms 一步、持续 120~300ms），
       // 与下方「每帧连续滚动循环」同时往同一个列表写偏移、两者互不知情：一边按动画轨迹写
       // val、一边按目标行写 smoothOffset，表现为歌词滚动打顿/抖动甚至被拽回旧位置。
-      // 竖屏用原生滚动 + 舒适区守卫，所以这个现象只在横屏（iPad 横屏歌词页）复现。
+      // 之后改用的原生 animated 滚动同理：原生动画轨迹与循环逐帧写偏移仍是两个
+      // 驱动源，同帧双写在快速切行时表现为重影闪烁（竖屏同病，2026-12-10 真机实锤）。
+      // 现统一改为：把目标交给连续滚动循环起一段 glide，全程单一驱动源。
       const currentOffset = scrollYRef.current
       const lineChanged = index !== lastScrolledLineRef.current
       if (!lineChanged && Math.abs(targetOffset - currentOffset) < listHeight * 0.15) return
-      try {
-        flatListRef.current.scrollToOffset({ offset: targetOffset, animated: true })
-        lastScrolledLineRef.current = index
-      } catch { }
+      pendingGlideToRef.current = targetOffset
+      lastScrolledLineRef.current = index
     }
   }, [lyricLines])
 
@@ -366,6 +367,17 @@ export default () => {
       glideFromRef.current = smoothOffsetRef.current
       glideToRef.current = offset
       glideStartTsRef.current = ts
+    }
+    // 外部回正请求（handleScrollToActive 非 force 路径）：以当前位置为起点滑向
+    // 请求目标，只消费一次（与竖屏同一机制，见竖屏注释）。
+    if (pendingGlideToRef.current != null) {
+      const pendingTarget = pendingGlideToRef.current
+      pendingGlideToRef.current = null
+      if (Math.abs(pendingTarget - smoothOffsetRef.current) >= 0.5) {
+        glideFromRef.current = smoothOffsetRef.current
+        glideToRef.current = pendingTarget
+        glideStartTsRef.current = ts
+      }
     }
     const dt = lastFrameTsRef.current > 0 ? Math.min(Math.max((ts - lastFrameTsRef.current) / 1000, 0.001), 0.05) : 0.016
     lastFrameTsRef.current = ts
