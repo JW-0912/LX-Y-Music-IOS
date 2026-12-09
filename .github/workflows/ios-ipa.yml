@@ -5,6 +5,7 @@ on:
     branches:
       - master
       - ios-adaptation
+      - aether-engine
     tags:
       - 'v*'
   workflow_dispatch:
