@@ -168,11 +168,12 @@ const resolveMusicUrlInternal = async({
       const result: any = await wySdk.cookie.getMusicUrl(currentMusicInfo, targetQuality).promise
       const url: string | undefined = result?.url
       if (url) {
-        // 缓存仍按「请求档位」存，避免换 key 后播放缓存失效；实际档位只作为返回值上报
-        void saveMusicUrl(currentMusicInfo, targetQuality, url)
-        setLastTryQuality(currentMusicInfo.id, targetQuality)
-        if (currentMusicInfo.id !== musicInfo.id) void saveMusicUrl(musicInfo, targetQuality, url)
-        return { url, quality: WY_LEVEL_TO_QUALITY[result?.level] ?? targetQuality }
+        // 缓存按实际档位存，降档链不冒充请求档位
+        const actualQuality = WY_LEVEL_TO_QUALITY[result?.level] ?? targetQuality
+        void saveMusicUrl(currentMusicInfo, actualQuality, url)
+        setLastTryQuality(currentMusicInfo.id, actualQuality)
+        if (currentMusicInfo.id !== musicInfo.id) void saveMusicUrl(musicInfo, actualQuality, url)
+        return { url, quality: actualQuality }
       }
     } catch (error) {
       if (!silent) console.log('Get music url with cookie failed, fallback to custom api', error)
@@ -185,11 +186,11 @@ const resolveMusicUrlInternal = async({
     onToggleSource,
     isRefresh,
     allowToggleSource,
-  }).then(({ url, quality: resolvedQuality, musicInfo: targetMusicInfo, isFromCache }) => {
-    if (targetMusicInfo.id != currentMusicInfo.id && !isFromCache) { void saveMusicUrl(targetMusicInfo, resolvedQuality, url) }
-    void saveMusicUrl(currentMusicInfo, resolvedQuality, url)
+  }).then(({ url, quality: resolvedQuality, musicInfo: targetMusicInfo, isFromCache, verified }) => {
+    if (targetMusicInfo.id != currentMusicInfo.id && !isFromCache) { void saveMusicUrl(targetMusicInfo, resolvedQuality, url, verified) }
+    void saveMusicUrl(currentMusicInfo, resolvedQuality, url, verified)
     setLastTryQuality(currentMusicInfo.id, resolvedQuality)
-    if (currentMusicInfo.id !== musicInfo.id) void saveMusicUrl(musicInfo, resolvedQuality, url)
+    if (currentMusicInfo.id !== musicInfo.id) void saveMusicUrl(musicInfo, resolvedQuality, url, verified)
     return { url, quality: resolvedQuality ?? targetQuality }
   })
 }
