@@ -1001,7 +1001,7 @@ export const handleGetOnlineMusicUrl = async({
           quality: targetQuality,
           onlyPluginId: currentPluginId,
         })
-        raceResult = await new Promise((resolve, reject) => {
+        raceResult = await new Promise<any>((resolve, reject) => {
           let settled = false
           let pending = 1
           const fail = (e: any) => { if (!settled && --pending <= 0) reject(e) }
