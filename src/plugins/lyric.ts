@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import Lyric, { type Lines } from 'lrc-file-parser'
 import { getPosition } from '@/plugins/player'
 import playerState from '@/store/player/state'
+import settingState from '@/store/setting/state'
+import { audioClock } from '@/core/player/audioClock'
 import LxLyricPlayer, { type LxLyricWord } from '@/plugins/lxLyricPlayer'
 export type Line = Lines[number]
 type PlayHook = (line: number, text: string) => void
@@ -30,7 +32,24 @@ const wordMapHooks: Array<() => void> = []
 // 逐字歌词时钟（audioClock）的同类补偿在 playProgress 的
 // LYRIC_CLOCK_COMPENSATION_MS，两处需同改。若换引擎/版本后回报的是真实出声
 // 位置，把此值改回 +100 附近再微调。
-export const LYRIC_OFFSET_MS = 100
+export const LYRIC_OFFSET_BASE_MS = 100
+export const getLyricOffsetMs = () =>
+  LYRIC_OFFSET_BASE_MS + (settingState.setting['player.lyricOffset'] ?? 0)
+let appliedAdjustMs = settingState.setting['player.lyricOffset'] ?? 0
+export const applyLyricOffset = () => {
+  const adjust = settingState.setting['player.lyricOffset'] ?? 0
+  const delta = adjust - appliedAdjustMs
+  appliedAdjustMs = adjust
+  if (!lrcTools.lrc || delta === 0) return
+  ;(lrcTools.lrc as any).offset = getLyricOffsetMs()
+  if (audioClock.hasAnchor && playerState.isPlay) {
+    audioClock.setAnchor(audioClock.getTime() * 1000 + delta,
+      settingState.setting['player.playbackRate'], true)
+  }
+  void getPosition().then(p => {
+    try { anchorLyric((p ?? playerState.progress.nowPlayTime) * 1000, playerState.isPlay) } catch {}
+  })
+}
 const lrcTools = {
   isInited: false,
   lrc: null as Lyric | null,
@@ -50,10 +69,13 @@ const lrcTools = {
   init() {
     if (this.isInited) return
     this.isInited = true
+    global.state_event.on('configUpdated', (keys: string[]) => {
+      if (keys.includes('player.lyricOffset')) applyLyricOffset()
+    })
     this.lrc = new Lyric({
       onPlay: this.onPlay.bind(this),
       onSetLyric: this.onSetLyric.bind(this),
-      offset: LYRIC_OFFSET_MS, // offset time(ms), default is 150 ms
+      offset: getLyricOffsetMs(), // offset time(ms), default is 150 ms
     })
   },
   onPlay(line: number, text: string) {
@@ -98,7 +120,11 @@ export const init = async() => {
 // 把 lxlyric（逐字歌词）解析成与 currentLines 同序的「逐字时间轴」数组。
 // 仅做纯解析，不启动 LxLyricPlayer 内部 ticker（时钟由 audioClock 统一外推）。
 // 采用「时间就近匹配」对齐到 lrc-file-parser 的当前行，容忍两者在 offset 处理上的微小差异。
+let lastWordsLyricText = ''
 const buildWordsMap = (lxlrc?: string | null) => {
+  const text = lxlrc ?? ''
+  if (text === lastWordsLyricText) return
+  lastWordsLyricText = text
   const arr: Array<LxLyricWord[] | null> = []
   const lyricLines = lrcTools.currentLines
   if (lxlrc && lyricLines.length) {
@@ -325,7 +351,7 @@ export const anchorLyric = (timeMs: number, isPlaying: boolean) => {
   try {
     const lines = lrcTools.currentLines
     if (lines.length) {
-      const idx = dedupeSameTimestampLine(lines, findLineIndexByTime(lines, timeMs + LYRIC_OFFSET_MS))
+      const idx = dedupeSameTimestampLine(lines, findLineIndexByTime(lines, timeMs + getLyricOffsetMs()))
       if (idx >= 0) lrcTools.onPlay(idx, lines[idx]?.text ?? '')
     }
   } catch {}
@@ -352,7 +378,7 @@ export const verifyLyricLineSync = (engineTimeMs: number): boolean => {
   // 必须按 ticker 时钟（引擎时间 + LYRIC_OFFSET_MS）推导应有行：ticker 本身就比音频
   // 早 LYRIC_OFFSET_MS 亮行；用原始引擎时间查会在每个换行边界前 100ms 内误判失步，
   // 把行硬拽回旧行，造成「新行 → 旧行 → 新行」的翻跳。
-  const expected = dedupeSameTimestampLine(lines, findLineIndexByTime(lines, engineTimeMs + LYRIC_OFFSET_MS))
+  const expected = dedupeSameTimestampLine(lines, findLineIndexByTime(lines, engineTimeMs + getLyricOffsetMs()))
   const actual = lrcTools.currentLineData.line
   if (expected === actual) return false
   if (expected === 0 && actual < 0) return false
