@@ -23,6 +23,8 @@ export interface ProgressDrag {
   /** 手指当前对应的进度（0~1）。Animated 直驱：移动回调里 setValue 直连原生属性，
    *  不经 React 渲染——播放详情页歌词动画并发负载下，走 setState 会因 JS 帧不足拖动不跟手。 */
   dragProgressAnim: Animated.Value
+  /** 手指当前进度的同步镜像（松手时平滑层落位用，见 useSmoothProgressAnim） */
+  dragProgressRef: { current: number }
   onDragState: (drag: boolean) => void
   setDragProgress: (progress: number) => void
   onSetProgress: (progress: number) => void
@@ -47,7 +49,12 @@ export interface ProgressDrag {
 const SEEK_JUMP_SEC = 2
 const SEEK_TRANSITION_MS = 180
 const SEEK_EASING = Easing.bezier(0.22, 1, 0.36, 1)
-export const useSmoothProgressAnim = (progress: number, duration: number): Animated.Value => {
+export const useSmoothProgressAnim = (
+  progress: number,
+  duration: number,
+  draging: boolean,
+  dragProgressRef: { current: number },
+): Animated.Value => {
   const anim = useRef(new Animated.Value(clamp01(progress))).current
   const targetRef = useRef(clamp01(progress))
 
@@ -69,6 +76,20 @@ export const useSmoothProgressAnim = (progress: number, duration: number): Anima
     }).start()
   }, [progress, duration, anim])
 
+  // 松手落位：拖动层显示的是手指目标，松手切回平滑层时平滑值还停在旧位置，
+  // 再用 180ms 过渡滑向目标——视觉上就是进度条先弹回旧位置再滑回来（缩动）。
+  // 松手瞬间把平滑值直接钉到手指目标（setValue 同时停掉上方刚启动的过渡），
+  // 图层切换无跳变；store 随后发布的目标值与之一致，上方效应因目标未变跳过。
+  const wasDragingRef = useRef(false)
+  useEffect(() => {
+    if (wasDragingRef.current && !draging) {
+      const target = clamp01(dragProgressRef.current)
+      targetRef.current = target
+      anim.setValue(target)
+    }
+    wasDragingRef.current = draging
+  }, [draging, dragProgressRef, anim])
+
   return anim
 }
 
@@ -81,6 +102,7 @@ export const useProgressDrag = (progress: number, duration: number): ProgressDra
   // 会以同一频率渲染整棵进度条子树，在播放详情页（歌词逐字动画等并发负载）上 JS 帧不足，
   // 表现为进度条拖动不跟手。setValue 绕过 React 渲染直接更新原生属性，实时跟随手指。
   const dragProgressAnim = useRef(new Animated.Value(0)).current
+  const dragProgressRef = useRef(0)
 
   const durationRef = useRef(duration)
   useEffect(() => {
@@ -109,6 +131,7 @@ export const useProgressDrag = (progress: number, duration: number): ProgressDra
   // 手指层走 Animated 直驱（setValue 直连原生属性），移动零 React 渲染、实时跟手
   const setDragProgress = useCallback(
     (p: number) => {
+      dragProgressRef.current = clamp01(p)
       dragProgressAnim.setValue(clamp01(p))
       // 触摸跟随：拖动时把手指目标时间发给播放进度（100ms 节流），让歌词行与显示时间
       // 跟随手指；松手发 seek 后由引擎位置接管。时长未就绪时不发（同 onSetProgress 的 canSeek）。
@@ -127,6 +150,7 @@ export const useProgressDrag = (progress: number, duration: number): ProgressDra
     seekEnabled,
     draging,
     dragProgressAnim,
+    dragProgressRef,
     onDragState: setDraging,
     setDragProgress,
     onSetProgress,
