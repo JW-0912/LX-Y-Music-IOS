@@ -138,7 +138,9 @@ const LrcLine = memo(
                 size={size}
                 isActive={isActive}
                 playedColor={colors[0]}
-                inactiveColor={theme['c-450']}
+                // 激活行 opacity=1、非激活 0.8，未唱字若同色会比其他行灰得亮一截
+                // （用户看到的「多亮一点但不是高亮」）。激活时给未唱字补 0.8 透明度对齐。
+                inactiveColor={isActive ? 'rgba(155,155,155,0.8)' : theme['c-450']}
               />
               )
             : (
