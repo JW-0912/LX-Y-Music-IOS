@@ -10,7 +10,8 @@ import {
   getUserApiScript,
 } from '@/utils/data'
 import { langS2T, toNewMusicInfo, toOldMusicInfo } from '@/utils'
-import { assertApiSupport, toast } from '@/utils/tools'
+import { assertApiSupport } from '@/utils/tools'
+import playerActions from '@/store/player/action'
 import settingState from '@/store/setting/state'
 import { requestMsg } from '@/utils/message'
 import { storageDataPrefix } from '@/config/constant'
@@ -999,11 +1000,11 @@ export const handleGetOnlineMusicUrl = async({
               onlyPluginId: pluginId,
             })
             const pluginName = plugins.find(p => p.id === pluginId)?.name ?? pluginId
-            toast(`取链成功：${info.source} 平台 · ${pluginName} · ${r.quality}`)
+            playerActions.setFetchSourceText(`${info.source} 平台 · ${pluginName} · ${r.quality}`)
             return { url: r.url, musicInfo: r.musicInfo, quality: r.quality, isFromCache: false, verified: r.verified }
           }
           const r = await tryGetMusicUrlWithFallback([q], info)
-          toast(`取链成功：${info.source} 平台 · 内置 · ${r.type}`)
+          playerActions.setFetchSourceText(`${info.source} 平台 · 内置 · ${r.type}`)
           return { musicInfo: info, url: upgradeWyHttps(r.url), quality: r.type, isFromCache: false, verified: false }
         } catch (err: any) {
           lastErr = err

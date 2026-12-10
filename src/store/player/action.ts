@@ -46,6 +46,10 @@ export default {
     state.statusText = statusText
     global.state_event.playStateTextChanged(statusText)
   },
+  setFetchSourceText(text: string) {
+    state.fetchSourceText = text
+    global.state_event.fetchSourceTextChanged(text)
+  },
   setNowPlayTime(time: number) {
     state.progress.nowPlayTime = time
     state.progress.nowPlayTimeStr = formatPlayTime2(time)

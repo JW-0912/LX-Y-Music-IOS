@@ -20,6 +20,7 @@ export interface InitState {
   volume: number
   playRate: number
   statusText: string
+  fetchSourceText: string
 
   /**
    * 当前实际播放的音质（如 'flac' | 'flac24bit' | 'master' | 'atmos' 等）。
@@ -73,6 +74,7 @@ const state: InitState = {
   volume: 1,
   playRate: 1,
   statusText: '',
+  fetchSourceText: '',
   quality: null,
   loadErrorPicUrl: '',
 

@@ -54,6 +54,17 @@ export const useStatusText = () => {
   return value
 }
 
+export const useFetchSourceText = () => {
+  const [value, update] = useState(state.fetchSourceText)
+  useEffect(() => {
+    global.state_event.on('fetchSourceTextChanged', update)
+    return () => {
+      global.state_event.off('fetchSourceTextChanged', update)
+    }
+  }, [])
+  return value
+}
+
 export const useIsPlay = () => {
   const [value, update] = useState(state.isPlay)
 

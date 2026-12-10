@@ -104,6 +104,10 @@ export class StateEvent extends Event {
     this.emit('playStateTextChanged', text)
   }
 
+  fetchSourceTextChanged(text: string) {
+    this.emit('fetchSourceTextChanged', text)
+  }
+
   playStateChanged(state: PlayerState['isPlay']) {
     this.emit('playStateChanged', state)
   }
