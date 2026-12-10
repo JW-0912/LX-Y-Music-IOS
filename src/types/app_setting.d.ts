@@ -48,6 +48,8 @@ declare global {
        * 横屏歌词字体大小
        */
       'playDetail.horizontal.style.lrcFontSize': number
+      /** 歌词偏移调整量(ms)，正=提前，范围 ±1000，步进 10；有效偏移=100+此值 */
+      'player.lyricOffset': number
 
       /**
        * 播放详情页-是否允许通过歌词调整播放进度
