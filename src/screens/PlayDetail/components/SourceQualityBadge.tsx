@@ -74,9 +74,12 @@ export default memo(() => {
 
   return (
     <View style={styles.row}>
-      <Badge type="tertiary">{abbr}</Badge>
-      {qualityBadge ? <Badge type={qualityBadge.type}>{qualityBadge.label}</Badge> : null}
-      {fetchSourceText ? <Text style={styles.fetchText}>{fetchSourceText}</Text> : null}
+      {fetchSourceText
+        ? <Text style={styles.fetchText}>{fetchSourceText}</Text>
+        : <>
+            <Badge type="tertiary">{abbr}</Badge>
+            {qualityBadge ? <Badge type={qualityBadge.type}>{qualityBadge.label}</Badge> : null}
+          </>}
     </View>
   )
 })
@@ -91,6 +94,6 @@ const styles = createStyle({
   fetchText: {
     fontSize: 11,
     color: '#999',
-    marginLeft: 6,
+    marginLeft: 0,
   },
 })
