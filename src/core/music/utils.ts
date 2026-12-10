@@ -582,7 +582,7 @@ export const getOnlineOtherSourceMusicUrl = async({
     return { url: cachedUrl, musicInfo, quality: itemQuality, isFromCache: true }
   }
 
-  const tryGetMusicUrlWithFallback = async(qualities: LX.Quality[]): Promise<{ url: string, type: LX.Quality }> => {
+  const tryGetMusicUrlWithFallback = async(qualities: LX.Quality[], info: LX.Music.MusicInfoOnline = musicInfo): Promise<{ url: string, type: LX.Quality }> => {
     if (qualities.length === 0) {
       throw new Error('no available quality')
     }
@@ -617,7 +617,7 @@ export const getOnlineOtherSourceMusicUrl = async({
 
         if (qualities.length > 1) {
           userApiLog.info('[换源播放]   尝试更低音质...')
-          return tryGetMusicUrlWithFallback(qualities.slice(1))
+          return tryGetMusicUrlWithFallback(qualities.slice(1), info)
         }
 
         throw err
@@ -705,10 +705,12 @@ export const tryUserDefinedSourceToggle = async({
   maxRetry,
   onToggleSource,
   quality,
+  onlyPluginId,
 }: {
   musicInfo: LX.Music.MusicInfoOnline
   isRefresh: boolean
   maxRetry: number
+  onlyPluginId?: string
   onToggleSource: (musicInfo?: LX.Music.MusicInfoOnline) => void
   // 点歌即抢时传降级后的目标音质（getPlayQuality 已按歌曲支持情况降级）；
   // 不传则沿用播放设置里的偏好音质（同 master 第 2 轮）。
@@ -742,9 +744,9 @@ export const tryUserDefinedSourceToggle = async({
   // 不动原生沙箱、不改当前已加载脚本、不碰 common.apiSource，抢完即销毁。
   // 超时放宽到 25 秒：万象单次取链实测 6-15 秒，8 秒一刀切会把慢音源误判失败。
   // 单条音源失败不弹换源提示，等这一轮全部出结果（或超时）再说。
-  const RACE_TIMEOUT_MS = 25_000
+  const RACE_TIMEOUT_MS = onlyPluginId ? 12_000 : 25_000
   // 限腿：并行腿越多越互相抢带宽/触发源站限流（原版与 Sollin 都是单脚本串行）
-  const candidates = sourceList.slice(0, Math.min(maxRetry, 3))
+  const candidates = onlyPluginId ? sourceList.filter(s2 => s2.id === onlyPluginId) : sourceList.slice(0, Math.min(maxRetry, 3))
   if (!candidates.length) {
     console.log('[播放策略] [切换音源] 没有可用的自定义音源')
     throw new Error(global.i18n.t('toggle_source_failed'))
@@ -876,18 +878,18 @@ export const handleGetOnlineMusicUrl = async({
     return { url: cachedUrl, musicInfo, quality: targetQuality, isFromCache: true, verified: undefined }
   }
 
-  const tryGetMusicUrlWithFallback = async(qualities: LX.Quality[]): Promise<{ url: string, type: LX.Quality }> => {
+  const tryGetMusicUrlWithFallback = async(qualities: LX.Quality[], info: LX.Music.MusicInfoOnline = musicInfo): Promise<{ url: string, type: LX.Quality }> => {
     if (qualities.length === 0) {
       throw new Error('no available quality')
     }
 
     const currentQuality = qualities[0]
 
-    const oldMusicInfo = toOldMusicInfo(musicInfo)
+    const oldMusicInfo = toOldMusicInfo(info)
 
     let reqPromise
     try {
-      reqPromise = musicSdk[musicInfo.source].getMusicUrl(
+      reqPromise = musicSdk[info.source].getMusicUrl(
         oldMusicInfo,
         currentQuality,
       ).promise
@@ -910,7 +912,7 @@ export const handleGetOnlineMusicUrl = async({
 
         if (qualities.length > 1) {
           userApiLog.info('[在线播放]   尝试更低音质...')
-          return tryGetMusicUrlWithFallback(qualities.slice(1))
+          return tryGetMusicUrlWithFallback(qualities.slice(1), info)
         }
 
         throw err
@@ -962,65 +964,60 @@ export const handleGetOnlineMusicUrl = async({
     })
   }
 
-  // 点歌即并行抢（陈陈定）：不再先等当前音源失败；点歌就让全部已导入的
-  // 自定义音源各跑一个独立 JS 沙箱并行取链，谁先返回可用链接用谁，超时 25 秒
-  // （万象单次取链实测 6-15 秒）。当前音源本身就在已导入列表里，算抢的一份，
-  // 不在抢之外再单独调它一次。抢的过程里不弹换源提示，抢赢直接返回；
-  // 整轮都失败了才落到跨平台换源、那时才弹提示。
-  if (allowToggleSource && getUserDefinedSourceList(musicInfo.source).length > 0) {
-    // 对冲搜索的 Promise 声明在 try 外，catch 回退时要用（见下方 hedgeTimer）。
-    let hedgeSearch: Promise<any> | null = null
-    try {
-      // 设置项在输入框里被清空时会存成空字符串（''），直接拿来比较会被当成 0，
-      // 导致一次换源都不尝试；非正数 / NaN 一律回落到默认 5 次（同 master 第 2 轮）。
-      const rawMaxRetry = Number(settingState.setting['player.toggleSourceMaxRetry'])
-      const maxRetry = Number.isFinite(rawMaxRetry) && rawMaxRetry > 0 ? Math.trunc(rawMaxRetry) : 5
-      // 对冲：抢链 8 秒无胜者就并行启动跨平台搜索（只搜不取链）。抢链全失败
-      // 时回退直接用搜索结果，省掉串行搜索的最多 12 秒；抢赢则丢弃。
-      const hedgeTimer = setTimeout(() => {
-        hedgeSearch = getOtherSource(musicInfo).catch(() => null)
-      }, 8000)
-      let raceResult
-      try {
-        raceResult = await tryUserDefinedSourceToggle({
-          musicInfo,
-          isRefresh,
-          maxRetry,
-          // 抢赢不弹“尝试切换到其他来源...”：点歌即抢是正常取链，不是换源失败。
-          // 提示只在整轮失败、落到跨平台换源时弹（见 fallbackToOtherSource）。
-          onToggleSource: () => {},
-          quality: targetQuality,
-        })
-      } finally {
-        clearTimeout(hedgeTimer)
+  // 取链策略（用户 2026-12-11 亲定）：
+  // 第一平台+指定音质 → 逐档降音质（最低 320k，320 以下不取）→ 换其它平台
+  // 同样逐档降 → 换下一条自定义音源插件重复以上 → 全部失败或总时长超 60 秒
+  // 直接失败，控制器自动跳下一首。插件条数决定换源次数。
+  const ladderFor = (info: LX.Music.MusicInfoOnline): LX.Quality[] => {
+    const avail = Object.keys(info.meta._qualitys ?? {}) as LX.Quality[]
+    const start = QUALITY_RANK.indexOf(targetQuality)
+    const floor = QUALITY_RANK.indexOf('320k')
+    const ranks = start >= floor ? [targetQuality] : QUALITY_RANK.slice(start, floor + 1)
+    const list = ranks.filter(q => !avail.length || avail.includes(q))
+    return list.length ? list : ranks.slice(-1)
+  }
+  const deadline = Date.now() + 60_000
+  const plugins = allowToggleSource ? getUserDefinedSourceList() : []
+  const pluginRounds: Array<string | undefined> = plugins.length ? plugins.map(p => p.id) : [undefined]
+  let lastErr: any = new Error(global.i18n.t('toggle_source_failed'))
+  for (const pluginId of pluginRounds) {
+    const platformInfos = [musicInfo]
+    let otherLoaded = false
+    for (let pi = 0; pi < platformInfos.length; pi++) {
+      const info = platformInfos[pi]
+      for (const q of ladderFor(info)) {
+        if (Date.now() > deadline) throw new Error('get music url timeout 60s')
+        if (global.lx.isPlayedStop) throw lastErr
+        try {
+          if (pluginId) {
+            const r = await tryUserDefinedSourceToggle({
+              musicInfo: info,
+              isRefresh,
+              maxRetry: 1,
+              onToggleSource: () => {},
+              quality: q,
+              onlyPluginId: pluginId,
+            })
+            return { url: r.url, musicInfo: r.musicInfo, quality: r.quality, isFromCache: false, verified: r.verified }
+          }
+          const r = await tryGetMusicUrlWithFallback([q], info)
+          return { musicInfo: info, url: upgradeWyHttps(r.url), quality: r.type, isFromCache: false, verified: false }
+        } catch (err: any) {
+          lastErr = err
+          if (err?.message == requestMsg.tooManyRequests) throw err
+        }
       }
-      return { url: raceResult.url, musicInfo: raceResult.musicInfo, quality: raceResult.quality, isFromCache: false, verified: raceResult.verified }
-    } catch (raceErr: any) {
-      if (global.lx.isPlayedStop) throw raceErr
-      if (raceErr?.message == requestMsg.tooManyRequests) throw raceErr
-      userApiLog.info(`[在线播放] 并行抢链均失败（${raceErr?.message || raceErr}），尝试切换到其他音源...`)
-      return fallbackToOtherSource(raceErr, hedgeSearch ?? undefined)
+      if (!otherLoaded && allowToggleSource) {
+        otherLoaded = true
+        try {
+          const others = await getOtherSource(musicInfo)
+          platformInfos.push(...others.filter(o => o.source !== musicInfo.source))
+          if (others.length) onToggleSource()
+        } catch {}
+      }
     }
   }
-
-  // 没有可抢的音源（未导入任何自定义音源）或不允许换源：走原来的单音源直取。
-  return tryGetMusicUrlWithFallback(fallbackQualities)
-    .then(({ url, type }) => {
-      return { musicInfo, url: upgradeWyHttps(url), quality: type, isFromCache: false, verified: false }
-    })
-    .catch(async(err: any) => {
-      if (!allowToggleSource) {
-        throw err
-      }
-
-      if (err.message == requestMsg.tooManyRequests) {
-        throw err
-      }
-
-      // 到这里说明前面没有跑并行抢（未导入任何自定义音源），不再重复抢，
-      // 直接走原来的跨平台换源。
-      return fallbackToOtherSource(err)
-    })
+  throw lastErr
 }
 
 export const getOnlineOtherSourcePicUrl = async({
