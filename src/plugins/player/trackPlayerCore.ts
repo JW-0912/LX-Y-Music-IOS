@@ -4,7 +4,7 @@ import { NativeModules, Platform } from 'react-native'
 import settingState from '@/store/setting/state'
 import { seekToTime } from './seek'
 import { getMpvPlaybackDuration, isMpvActive } from './mpvPlayer'
-import { getAetherPlaybackDuration, isAetherActive } from './aetherPlayer'
+import { getAetherPlaybackDuration, isAetherActive, setAetherNowPlayingIdentity } from './aetherPlayer'
 import { clearNowPlayingInfo, reportNowPlayingBridgeFailure, updateNowPlayingInfo } from '@/utils/nativeModules/nowPlaying'
 
 const list: LX.Player.Track[] = []
@@ -154,6 +154,9 @@ export const updateCurrentTrackMetadata = async(metadata: {
     if (metadata.artwork !== undefined) nowPlayingMetadata.artwork = metadata.artwork
     if (metadata.playbackRate !== undefined) nowPlayingMetadata.playbackRate = metadata.playbackRate
     await updateNowPlayingInfo(nowPlayingMetadata).catch((error) => { reportNowPlayingBridgeFailure('updateNowPlayingInfo', error) })
+    if (isAetherActive()) {
+      void setAetherNowPlayingIdentity(metadata.title ?? '', metadata.artist ?? '', metadata.artwork ?? '').catch(() => {})
+    }
     return
   }
   const currentTrackIndex = await TrackPlayer.getCurrentTrack().catch(() => null)
