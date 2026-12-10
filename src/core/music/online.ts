@@ -65,7 +65,7 @@ export const getMusicUrl = async(options: {
  * 播放链路只关心 url（用 getMusicUrl）；下载链路需要把实际音质记下来展示
  * （见 core/download.ts 的 actualQuality：请求 hires、实际降级 flac 时列表要显示 flac）。
  */
-export const resolveMusicUrl = async({
+const resolveMusicUrlInternal = async({
   musicInfo,
   quality,
   isRefresh,
@@ -265,4 +265,16 @@ export const getLyricInfo = async({
     }
     throw err
   })
+}
+
+const resolveMusicUrlPromises = new Map<string, Promise<{ url: string, quality: LX.Quality }>>()
+export const resolveMusicUrl = (options: Parameters<typeof resolveMusicUrlInternal>[0]): Promise<{ url: string, quality: LX.Quality }> => {
+  const key = `${options.musicInfo.id}_${options.quality ?? 'auto'}_${options.isRefresh ? 'refresh' : 'normal'}`
+  const existing = resolveMusicUrlPromises.get(key)
+  if (existing) return existing
+  const promise = resolveMusicUrlInternal(options).finally(() => {
+    if (resolveMusicUrlPromises.get(key) === promise) resolveMusicUrlPromises.delete(key)
+  })
+  resolveMusicUrlPromises.set(key, promise)
+  return promise
 }
