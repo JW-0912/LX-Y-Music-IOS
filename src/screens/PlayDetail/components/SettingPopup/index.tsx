@@ -6,6 +6,7 @@ import { useI18n } from '@/lang'
 import SettingVolume from './settings/SettingVolume'
 import SettingPlaybackRate from './settings/SettingPlaybackRate'
 import SettingLrcFontSize from './settings/SettingLrcFontSize'
+import SettingLyricOffset from './settings/SettingLyricOffset'
 import SettingLrcAlign from './settings/SettingLrcAlign'
 import SettingMiniLyricAlign from './settings/SettingMiniLyricAlign'
 import SettingCoverSpin from '@/screens/PlayDetail/components/SettingPopup/settings/SettingCoverSpin.tsx'
@@ -47,6 +48,7 @@ export default forwardRef<SettingPopupType, SettingPopupProps>(({ direction, ...
           <SettingPlaybackRate />
           <SettingSoundEffect />
           <SettingLrcFontSize direction={direction} />
+          <SettingLyricOffset />
           <SettingCoverSize />
           <SettingLrcAlign />
           <SettingMiniLyricAlign />
