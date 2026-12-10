@@ -588,7 +588,10 @@ export const raceUserApiMusicUrl = async(
         const { requestKey, url, options: reqOptions } = event.data ?? {}
         if (typeof url != 'string' || !url) return
         if (inFlightFetches.has(requestKey)) return
-        const req = fetchData(url, reqOptions ?? {})
+        // 单请求超时封顶 8s（默认 13s）：一条腿卡死在单个请求上时更快失败，
+        // 让其他腿/回退更早接管；多候选并行时误杀慢接口腿的代价可接受。
+        const cappedOptions = { ...(reqOptions ?? {}), timeout: Math.min(reqOptions?.timeout ?? 8000, 8000) }
+        const req = fetchData(url, cappedOptions)
         inFlightFetches.set(requestKey, req)
         req.request
           .then((response) => {
