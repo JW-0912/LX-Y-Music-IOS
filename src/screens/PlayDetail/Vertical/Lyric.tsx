@@ -801,10 +801,10 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
       // 不用等 seek 落地；seek 落地后引擎位置接管（syncFromEngine 重锚）。
       // 旧行高亮由 anchorLyric 的立即 onPlay 同步清掉，点/拖后只亮一行。
       // 逐字时钟锚点要减补偿量（与 playProgress 的 LYRIC_CLOCK_COMPENSATION_MS
-      // 同值）：audioClock 是补偿基准，直接塞原始行时间会让逐字高亮瞬跳快
-      // 1000ms、再被随后的重锚拽回。
+      // 同值 = 100 - LYRIC_OFFSET_MS）：audioClock 是补偿基准，直接塞原始行
+      // 时间会让逐字高亮瞬跳快一个补偿量、再被随后的重锚拽回。
       try { lrcAnchorToTime(line.time, playerState.isPlay) } catch {}
-      try { audioClock.setAnchor(line.time - 1000, settingState.setting['player.playbackRate'], playerState.isPlay) } catch {}
+      try { audioClock.setAnchor(line.time - (100 - LYRIC_OFFSET_MS), settingState.setting['player.playbackRate'], playerState.isPlay) } catch {}
       global.app_event.setProgress(line.time / 1000)
     }
     // 用户点击歌词行属于主动跳转：强制让歌词列表立即、无动画地定位到被点行，
