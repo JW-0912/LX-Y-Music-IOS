@@ -23,11 +23,12 @@ const wordMapHooks: Array<() => void> = []
 // 实测歌词比实际出声早亮约 1 秒：AE 回报的位置领先喇叭出声约 1 秒，+100 叠加其
 // 上。一度改为 -900（相对原行为净延后 1000ms），真机复测晚约 300ms；再改 -600
 // （净延后 700ms）复测仍晚——录屏逐帧实测（人声起句前有停顿的两处干净样本）
-// 残余滞后 280~330ms。现定 -300（净延后 400ms），把这约 300ms 残余一并补掉。
+// 残余滞后 280~330ms；改 -300（净延后 400ms）后真机复测仍慢一点点（录屏
+// 粗样本残余约 200ms，样本不足）。现定 -150（净延后 250ms），待干净录屏复测。
 // 逐字歌词时钟（audioClock）的同类补偿在 playProgress 的
 // LYRIC_CLOCK_COMPENSATION_MS，两处需同改。若换引擎/版本后回报的是真实出声
 // 位置，把此值改回 +100 附近再微调。
-export const LYRIC_OFFSET_MS = -300
+export const LYRIC_OFFSET_MS = -150
 const lrcTools = {
   isInited: false,
   lrc: null as Lyric | null,
