@@ -134,12 +134,22 @@ const AnimatedColorTextAnimated = ({ style, size = 15, opacity: _opacity, color:
   return <Animated.Text style={style} {...props}>{children}</Animated.Text>
 }
 
+// StaticColorText 只接受普通 Text 能接受的 props（RN TextProps + 本组件的
+// size/color/opacity/duration），把 Animated.Text 的动画 style/children/ref
+// 与 duration 挡在类型外面，避免动画类型漏进普通 <Text>（TS2769）。
+interface StaticColorTextProps extends _TextProps {
+    size?: number
+    color?: string
+    opacity?: number
+    duration?: number
+}
+
 // duration === 0 的静态变体：歌词行高亮要求瞬时落色，但 useAnimateColor /
 // useAnimateNumber 即使 duration=0 也要走一遍 Animated.Value + rAF 回写，快速
 // 换行时动画状态会与逻辑高亮行脱节（2026-12-10 真机实测：三行同时亮绿）。
 // duration=0 时改走普通 Text 静态渲染，颜色/透明度直接来自 props，没有动画
 // 状态可脱节；默认 800ms 的主题过渡路径不受影响。
-const StaticColorText = ({ style, size = 15, opacity, color: _color, children, ...props }: AnimatedColorTextProps) => {
+const StaticColorText = ({ style, size = 15, opacity, color: _color, children, ...props }: StaticColorTextProps) => {
   const theme = useTheme()
   const textShadow = useTextShadow()
   const textStyle: StyleProp<TextStyle> = StyleSheet.compose(textShadow ? {
@@ -159,6 +169,6 @@ const StaticColorText = ({ style, size = 15, opacity, color: _color, children, .
 }
 
 export const AnimatedColorText = ({ duration, ...rest }: AnimatedColorTextProps) => {
-  if (duration === 0) return <StaticColorText {...rest} />
+  if (duration === 0) return <StaticColorText {...(rest as unknown as StaticColorTextProps)} />
   return <AnimatedColorTextAnimated duration={duration} {...rest} />
 }
