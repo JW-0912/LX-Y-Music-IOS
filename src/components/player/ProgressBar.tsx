@@ -53,6 +53,7 @@ const Progress = ({
     seekEnabled,
     draging,
     dragProgressAnim,
+    dragProgressRef,
     onDragState,
     setDragProgress,
     onSetProgress,
@@ -62,7 +63,7 @@ const Progress = ({
   // 非拖动进度条：对齐上游——播放 tick 直接落位（无过渡），仅跳变 >2s（seek /
   // 后台恢复大跳 / 切歌归零）这一次变更挂 180ms 标准曲线过渡（见 useSmoothProgressAnim）。
   // 位移像素由 onLayout 实测容器宽度换算（百分比 transform 原生动画不可靠）。
-  const smoothValue = useSmoothProgressAnim(progress, duration)
+  const smoothValue = useSmoothProgressAnim(progress, duration, draging, dragProgressRef)
   const [barWidth, setBarWidth] = useState(0)
   const handleInnerLayout = useCallback(
     (e: LayoutChangeEvent) => { setBarWidth(e.nativeEvent.layout.width) },
