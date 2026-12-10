@@ -998,6 +998,7 @@ export const handleGetOnlineMusicUrl = async({
           // 提示只在整轮失败、落到跨平台换源时弹（见 fallbackToOtherSource）。
           onToggleSource: () => {},
           quality: targetQuality,
+          onlyPluginId: settingState.setting['common.apiSource'],
         })
       } finally {
         clearTimeout(hedgeTimer)
