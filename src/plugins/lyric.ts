@@ -21,10 +21,12 @@ const wordMapHooks: Array<() => void> = []
 // 判定失步 → 硬拽回旧行 → 再切回新行」的翻跳。
 // 取值沿革：原 +100 是刻意的提前亮行（避免高亮看着慢半拍）。2026-12-10 AE 真机
 // 实测歌词比实际出声早亮约 1 秒：AE 回报的位置领先喇叭出声约 1 秒，+100 叠加其
-// 上。现改为 -900（相对原行为净延后 1000ms），ticker 整体对齐到出声时刻。逐字
-// 歌词时钟（audioClock）的同类补偿在 playProgress 的 LYRIC_CLOCK_COMPENSATION_MS，
-// 两处需同改。若换引擎/版本后回报的是真实出声位置，把此值改回 +100 附近再微调。
-const LYRIC_OFFSET_MS = -900
+// 上。一度改为 -900（相对原行为净延后 1000ms），真机复测反而晚约 300ms（不到
+// 半秒、稍微晚一点），即净延后过头约 300ms；现定 -600（净延后 700ms）对齐出声
+// 时刻。逐字歌词时钟（audioClock）的同类补偿在 playProgress 的
+// LYRIC_CLOCK_COMPENSATION_MS，两处需同改。若换引擎/版本后回报的是真实出声
+// 位置，把此值改回 +100 附近再微调。
+export const LYRIC_OFFSET_MS = -600
 
 const lrcTools = {
   isInited: false,
@@ -164,12 +166,19 @@ export const setLyric = (lyric: string, translation?: string, romalrc?: string, 
   // 无论暂停还是播放都重锚：暂停态下用户也可能刚切歌/seek，歌词仍需立即对齐。
   const wasPlaying = lrcTools.isPlay
   lrcTools.isPlay = false
+  // 同文本重复 setLyric（同一首歌的歌词分片二次到达：lrc 先到、逐字/翻译后到）：
+  // 文本与翻译/罗马参数都未变时解析结果必然相同，跳过 lrcTools.setLyric() 重解析。
+  // 重解析会先经 onSetLyric 发 -1 清行（高亮整行熄灭约一拍才随异步重锚恢复），且
+  // currentLines 换新数组引发歌词列表重挂与行高缓存 reset（真机实锤的周期性闪烁）。
+  // 逐字表仍照常重建（二次到达的载荷常正是逐字数据），重锚也照常走下方流程；
+  // 翻译/罗马开关走 toggleTranslation/toggleRoma 直调 lrcTools.setLyric()，不受影响。
+  const isSameTextRefresh = !isNewLyric && translation === lrcTools.translationText && romalrc === lrcTools.romaText
   lrcTools.lyricText = lyric
   lrcTools.translationText = translation
   lrcTools.romaText = romalrc
   // 先让 lrc-file-parser 解析出行（写入 currentLines），再据此把逐字时间轴按索引对齐，
   // 最后触发逐字钩子刷新组件侧快照。
-  lrcTools.setLyric()
+  if (!isSameTextRefresh) lrcTools.setLyric()
   buildWordsMap(lxLyric)
   if (isNewLyric) {
     // 新歌词（切歌）：直接锚到 0，不读引擎位置（旧值）。解析时 onSetLyric 已把当前行
