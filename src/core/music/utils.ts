@@ -1,7 +1,8 @@
 import musicSdk, { findMusic } from '@/utils/musicSdk'
 import {
-  // getOtherSource as getOtherSourceFromStore,
-  // saveOtherSource as saveOtherSourceFromStore,
+  getOtherSource as getOtherSourceFromStore,
+  saveOtherSource as saveOtherSourceFromStore,
+  removeOtherSource as removeOtherSourceFromStore,
   getMusicUrl as getStoreMusicUrl,
   getPlayerLyric,
   getLyric as getStoreLyric,
@@ -44,6 +45,17 @@ const otherSourceCache = new Map<
 LX.Music.MusicInfo | LX.Download.ListItem,
 LX.Music.MusicInfoOnline[]
 >()
+const failedSourceMap = new Map<string, Map<string, number>>()
+export const markFailedSource = (musicId: string, source: string) => {
+  if (!failedSourceMap.has(musicId)) failedSourceMap.set(musicId, new Map())
+  failedSourceMap.get(musicId)!.set(source, Date.now())
+}
+const failedSourceKeys = (musicId: string): LX.OnlineSource[] => {
+  const m = failedSourceMap.get(musicId)
+  if (!m) return []
+  const now = Date.now()
+  return [...m.entries()].filter(([, t]) => now - t < 10 * 60 * 1000).map(([s]) => s as LX.OnlineSource)
+}
 
 const cleanFileName = (name: string): string => {
   if (!name) return name
@@ -90,15 +102,15 @@ export const getOtherSource = async(
   userApiLog.info(`[在线匹配源] 清理后歌曲名: "${cleanedName}"`)
   userApiLog.info(`[在线匹配源] 清理后歌手名: "${cleanedSinger}"`)
 
-  // if (!isRefresh) {
-  //   const cachedInfo = await getOtherSourceFromStore(musicInfo.id)
-  //   if (cachedInfo.length) return cachedInfo
-  // }
   if (otherSourceCache.has(musicInfo)) {
     userApiLog.info('[在线匹配源] 命中缓存 - 直接返回缓存结果')
     const cachedResult = otherSourceCache.get(musicInfo)!
     userApiLog.info(`[在线匹配源] 缓存结果数量: ${cachedResult.length}`)
     return cachedResult
+  }
+  if (!_isRefresh) {
+    const cachedInfo = await getOtherSourceFromStore(musicInfo.id)
+    if (cachedInfo.length) return cachedInfo
   }
   let key: string
   let searchMusicInfo: {
@@ -184,7 +196,7 @@ export const getOtherSource = async(
       })
   })
     .then((otherSource) => {
-      // if (otherSource.length) void saveOtherSourceFromStore(musicInfo.id, otherSource)
+      if (otherSource.length) void saveOtherSourceFromStore(musicInfo.id, otherSource)
       return otherSource
     })
     .finally(() => {
@@ -446,6 +458,9 @@ export const getNextTryQuality = (highQuality: LX.Quality, musicInfo: LX.Music.M
 export const removeMusicUrl = async(musicInfo: LX.Music.MusicInfo | LX.Download.ListItem, quality: LX.Quality) => {
   await removeData(`${storageDataPrefix.musicUrl}${musicInfo.id}_${quality}`)
 }
+export const removeAllMusicUrl = async(musicInfo: LX.Music.MusicInfo | LX.Download.ListItem) => {
+  await Promise.all(QUALITY_RANK.map(async(quality) => removeMusicUrl(musicInfo, quality)))
+}
 export const QUALITY_RANK: readonly LX.Quality[] = ['master', 'atmos_plus', 'atmos', 'hires', 'flac24bit', 'flac', '320k', '192k', '128k']
 
 export const getPlayQuality = (
@@ -706,7 +721,8 @@ export const tryUserDefinedSourceToggle = async({
   // 超时放宽到 25 秒：万象单次取链实测 6-15 秒，8 秒一刀切会把慢音源误判失败。
   // 单条音源失败不弹换源提示，等这一轮全部出结果（或超时）再说。
   const RACE_TIMEOUT_MS = 25_000
-  const candidates = sourceList.slice(0, maxRetry)
+  // 限腿：并行腿越多越互相抢带宽/触发源站限流（原版与 Sollin 都是单脚本串行）
+  const candidates = sourceList.slice(0, Math.min(maxRetry, 3))
   if (!candidates.length) {
     console.log('[播放策略] [切换音源] 没有可用的自定义音源')
     throw new Error(global.i18n.t('toggle_source_failed'))
@@ -741,6 +757,7 @@ export const tryUserDefinedSourceToggle = async({
     { source: musicInfo.source, type: preferredQuality, musicInfo: toOldMusicInfo(musicInfo) },
     { timeoutMs: RACE_TIMEOUT_MS },
   )
+  if (raceResult?.tooManyRequests) throw new Error(requestMsg.tooManyRequests)
   if (raceResult?.url) {
     if (global.lx.isPlayedStop) throw new Error(global.i18n.t('toggle_source_failed'))
     console.log('[播放策略] [切换音源] ========== 并行抢链成功! ==========')
@@ -907,9 +924,11 @@ export const handleGetOnlineMusicUrl = async({
           onToggleSource,
           quality,
           isRefresh,
-          retryedSource: [musicInfo.source],
-        })
-      }
+          retryedSource: [musicInfo.source, ...failedSourceKeys(musicInfo.id)],
+        }).then((result) => {
+          void saveOtherSourceFromStore(musicInfo.id, [result.musicInfo])
+          return result
+      })
       userApiLog.error('[在线播放] ========== 获取失败 ==========')
       userApiLog.error('[在线播放] 未找到其他可用音源')
       throw err
@@ -951,6 +970,7 @@ export const handleGetOnlineMusicUrl = async({
       return { url: raceResult.url, musicInfo: raceResult.musicInfo, quality: raceResult.quality, isFromCache: false }
     } catch (raceErr: any) {
       if (global.lx.isPlayedStop) throw raceErr
+      if (raceErr?.message == requestMsg.tooManyRequests) throw raceErr
       userApiLog.info(`[在线播放] 并行抢链均失败（${raceErr?.message || raceErr}），尝试切换到其他音源...`)
       return fallbackToOtherSource(raceErr, hedgeSearch ?? undefined)
     }
