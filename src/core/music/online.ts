@@ -269,7 +269,7 @@ export const getLyricInfo = async({
 }
 
 const resolveMusicUrlPromises = new Map<string, Promise<{ url: string, quality: LX.Quality }>>()
-export const resolveMusicUrl = (options: Parameters<typeof resolveMusicUrlInternal>[0]): Promise<{ url: string, quality: LX.Quality }> => {
+export const resolveMusicUrl = async(options: Parameters<typeof resolveMusicUrlInternal>[0]): Promise<{ url: string, quality: LX.Quality }> => {
   const key = `${options.musicInfo.id}_${options.quality ?? 'auto'}_${options.isRefresh ? 'refresh' : 'normal'}`
   const existing = resolveMusicUrlPromises.get(key)
   if (existing) return existing
