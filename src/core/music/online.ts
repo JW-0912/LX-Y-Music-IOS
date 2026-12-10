@@ -93,24 +93,39 @@ export const resolveMusicUrl = async({
   const hasFullDetails = currentMusicInfo.meta._full
   if (!silent) console.log('播放：currentMusicInfo:', currentMusicInfo)
 
+  let targetQuality = quality ?? getPlayQuality(preferredQuality, currentMusicInfo)
+  const preferredQualityIndex = QUALITY_RANK.indexOf(preferredQuality)
+
+  // 如果不是刷新请求，先检查缓存（排在音质预检之前：缓存命中毫秒级返回，
+  // 不该被预检的串行等待挡住）。偏好 master/atmos（下标 ≤2）时预检可能发现
+  // 更高档位，缓存档位会变，故这三档仍走预检后再查缓存（见下方）。
+  if (!isRefresh && preferredQualityIndex > 2) {
+    const cachedUrl = await getStoreMusicUrl(currentMusicInfo, targetQuality)
+    if (cachedUrl) {
+      setLastTryQuality(currentMusicInfo.id, targetQuality)
+      return { url: cachedUrl, quality: targetQuality }
+    }
+  }
+
   if (isWySource && !hasFullDetails) {
     const availableQualities = Object.keys(currentMusicInfo.meta._qualitys) as LX.Quality[]
-    const preferredQualityIndex = QUALITY_RANK.indexOf(preferredQuality)
     const maxAvailableQualityIndex = Math.min(...availableQualities.map(q => QUALITY_RANK.indexOf(q)))
 
-    if (preferredQualityIndex < maxAvailableQualityIndex) {
+    // 预检只发现 master/atmos 两种更高档位：偏好在这三档且高于已知最高档时
+    // 才串行等它；偏好 FLAC 及以下时发现的档位根本用不上，只后台补全
+    // （典型省 0.3~2s，最坏省 45s 的重试超时）。
+    if (preferredQualityIndex <= 2 && preferredQualityIndex < maxAvailableQualityIndex) {
       if (!silent) console.log('用户想要的音质比当前已知的最好音质还要高，获取音质详情')
       currentMusicInfo = await fetchAndApplyDetailedQuality(currentMusicInfo, 0, silent)
+      targetQuality = quality ?? getPlayQuality(preferredQuality, currentMusicInfo)
     } else {
       if (!silent) console.log('用户想要的音质比当前已知的最好音质还要低，无需获取音质详情')
       void fetchAndApplyDetailedQuality(currentMusicInfo, 0, silent)
     }
   }
 
-  const targetQuality = quality ?? getPlayQuality(preferredQuality, currentMusicInfo)
-
-  // 如果不是刷新请求，先检查缓存
-  if (!isRefresh) {
+  // master/atmos 偏好：预检后按新档位再查一次缓存
+  if (!isRefresh && preferredQualityIndex <= 2) {
     const cachedUrl = await getStoreMusicUrl(currentMusicInfo, targetQuality)
     if (cachedUrl) {
       setLastTryQuality(currentMusicInfo.id, targetQuality)
