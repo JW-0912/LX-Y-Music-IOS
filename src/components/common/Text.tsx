@@ -142,7 +142,7 @@ const AnimatedColorTextAnimated = ({ style, size = 15, opacity: _opacity, color:
 const StaticColorText = ({ style, size = 15, opacity, color: _color, children, ...props }: AnimatedColorTextProps) => {
   const theme = useTheme()
   const textShadow = useTextShadow()
-const textStyle: StyleProp<TextStyle> = StyleSheet.compose(textShadow ? {
+  const textStyle: StyleProp<TextStyle> = StyleSheet.compose(textShadow ? {
     textShadowColor: theme['c-primary-dark-300-alpha-800'],
     textShadowOffset: { width: 0.2, height: 0.2 },
     textShadowRadius: 2,
@@ -155,7 +155,7 @@ const textStyle: StyleProp<TextStyle> = StyleSheet.compose(textShadow ? {
     opacity: opacity ?? 1,
   }, style as TextStyle)
 
-return <Text style={textStyle} {...props}>{children as unknown as ReactNode}</Text>
+  return <Text style={textStyle} {...props}>{children as unknown as ReactNode}</Text>
 }
 
 export const AnimatedColorText = ({ duration, ...rest }: AnimatedColorTextProps) => {
