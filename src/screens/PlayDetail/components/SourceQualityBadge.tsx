@@ -21,6 +21,17 @@ const SOURCE_ABBR: Record<string, string> = {
   gitee: 'GITEE',
 }
 
+// 各平台品牌色（用户 2026-12-11 亲定：平台块用各平台颜色）
+const SOURCE_COLOR: Record<string, string> = {
+  wy: '#ec4141',
+  tx: '#31c27c',
+  kg: '#2ca2f9',
+  kw: '#f5a623',
+  mg: '#e6007e',
+  qs: '#7b61ff',
+  bilibili: '#fb7299',
+}
+
 function getQualityBadge(quality: string, t: (k: string) => string): { label: string, type: BadgeType } {
   switch (quality) {
     case 'master':
@@ -77,11 +88,11 @@ export default memo(() => {
       {fetchSourceText
         ? <>
             <Badge type="secondary">{fetchSourceText.split(' · ').slice(1, -1).join(' · ')}</Badge>
-            <Badge type="tertiary">{abbr}</Badge>
+            <Badge type="tertiary" color={musicInfo ? SOURCE_COLOR[musicInfo.source] : undefined}>{abbr}</Badge>
             <Badge type="sq">{fetchSourceText.split(' · ').pop()}</Badge>
           </>
         : <>
-            <Badge type="tertiary">{abbr}</Badge>
+            <Badge type="tertiary" color={musicInfo ? SOURCE_COLOR[musicInfo.source] : undefined}>{abbr}</Badge>
             {qualityBadge ? <Badge type={qualityBadge.type}>{qualityBadge.label}</Badge> : null}
           </>}
     </View>
