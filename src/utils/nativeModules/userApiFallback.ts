@@ -2,6 +2,7 @@ import { aesEncryptSync, AES_MODE, rsaEncryptSync, RSA_PADDING } from '@/utils/n
 import { stringMd5 } from 'react-native-quick-md5'
 import BackgroundTimer from 'react-native-background-timer'
 import { fetchData } from '@/core/init/userApi/request'
+import { upgradeWyHttps } from '@/utils/common'
 
 type ApiAction = 'init' | 'request' | 'cancelRequest' | 'response' | 'showUpdateAlert' | 'log'
 
@@ -547,6 +548,70 @@ export interface ParallelRaceResult {
   apiSourceName: string
   // 全腿失败且期间撞到 429 时置位，调用方据此走限流冷却而非换源
   tooManyRequests?: boolean
+  verified?: boolean
+  legs?: Array<{ apiSourceId: string, ok: boolean }>
+}
+
+type WinnerVerdict = 'ok' | 'reject' | 'unknown'
+
+const minBytesPerSec = (type: LX.Quality): number => {
+  switch (type) {
+    case 'master':
+    case 'atmos':
+    case 'atmos_plus':
+    case 'hires':
+    case 'flac24bit':
+      return 50000
+    case 'flac':
+      return 40000
+    case '320k':
+      return 30000
+    case '192k':
+      return 18000
+    default:
+      return 12000
+  }
+}
+
+const verifyWinnerUrl = async(url: string, type: LX.Quality, musicInfo: LX.Music.MusicInfo): Promise<WinnerVerdict> => {
+  const controller = new AbortController()
+  const timer = setTimeout(() => { controller.abort() }, 2000)
+  try {
+    const response = await fetch(url, {
+      method: 'GET',
+      headers: {
+        Range: 'bytes=0-1023',
+        'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+      },
+      signal: controller.signal,
+    })
+    if (response.status === 404 || response.status === 410 || response.status === 416) return 'reject'
+    if (response.status < 200 || response.status >= 300) return 'unknown'
+    const contentType = (response.headers.get('content-type') ?? '').toLowerCase()
+    if (contentType.includes('text/html') || contentType.includes('application/json')) return 'reject'
+    let total: number | null = null
+    const contentRange = response.headers.get('content-range')
+    const rangeTotal = contentRange ? /\/(\d+)\s*$/.exec(contentRange) : null
+    if (rangeTotal) total = parseInt(rangeTotal[1], 10)
+    else if (response.status === 200) {
+      const contentLength = response.headers.get('content-length')
+      if (contentLength) total = parseInt(contentLength, 10)
+    }
+    const interval = (musicInfo as any)?.interval
+    const parts = typeof interval === 'string' ? interval.split(':').map(part => parseInt(part, 10)) : []
+    const duration = parts.length === 2 && parts.every(part => Number.isFinite(part))
+      ? parts[0] * 60 + parts[1]
+      : parts.length === 3 && parts.every(part => Number.isFinite(part))
+        ? parts[0] * 3600 + parts[1] * 60 + parts[2]
+        : 0
+    if (total != null && Number.isFinite(total) && duration > 0 && total < duration * minBytesPerSec(type) * 0.6) return 'reject'
+    return 'ok'
+  } catch {
+    return 'unknown'
+  } finally {
+    clearTimeout(timer)
+    controller.abort()
+  }
 }
 
 export const raceUserApiMusicUrl = async(
@@ -570,17 +635,96 @@ export const raceUserApiMusicUrl = async(
     return { script, runtime }
   })
   // musicUrl 请求的 requestKey（调用方生成）→ 归属的音源；腿失败就删一条，删空=全失败。
-  const raceLegs = new Map<string, { script: ParallelRaceScript, runtime: UserApiFallbackRuntime }>()
+  const raceLegs = new Map<string, { script: ParallelRaceScript, runtime: UserApiFallbackRuntime, index: number }>()
   const inFlightFetches = new Map<string, { request: Promise<any>, abort: () => void }>()
+  // scripts 顺序即优先级：低优先级先出链只暂存，等高优先级定局或软超时过期再采纳
+  const legs = scripts.map(script => ({
+    script,
+    status: 'pending' as 'pending' | 'won' | 'failed',
+    result: null as { url: string, type: LX.Quality } | null,
+  }))
   let finished = false
   let sawTooManyRequests = false
+  let raceStartedAt = Date.now()
+  let raceTimedOut = false
+  let verifying = false
+  let softTimeoutHandle: ReturnType<typeof BackgroundTimer.setTimeout> | null = null
   let resolveRace: (result: ParallelRaceResult | null) => void = () => {}
   const racePromise = new Promise<ParallelRaceResult | null>((resolve) => { resolveRace = resolve })
 
   const finish = (result: ParallelRaceResult | null) => {
     if (finished) return
     finished = true
+    if (softTimeoutHandle != null) {
+      BackgroundTimer.clearTimeout(softTimeoutHandle)
+      softTimeoutHandle = null
+    }
     resolveRace(result)
+  }
+
+  const finishWinner = (index: number, verified: boolean) => {
+    const leg = legs[index]
+    if (!leg.result) return
+    finish({
+      url: upgradeWyHttps(leg.result.url),
+      type: leg.result.type,
+      apiSourceId: leg.script.id,
+      apiSourceName: leg.script.name,
+      verified,
+      legs: legs.map((item, itemIndex) => ({ apiSourceId: item.script.id, ok: itemIndex === index })),
+    })
+  }
+
+  const decide = (forceFallback = false) => {
+    if (finished || verifying) return
+    const winnerIndex = legs.findIndex(leg => leg.status === 'won')
+    if (winnerIndex < 0) {
+      if (legs.every(leg => leg.status === 'failed')) {
+        finish(sawTooManyRequests
+          ? { url: '', type: params.type, apiSourceId: '', apiSourceName: '', tooManyRequests: true, legs: legs.map(leg => ({ apiSourceId: leg.script.id, ok: false })) }
+          : null)
+      }
+      return
+    }
+    const winner = legs[winnerIndex]
+    const winnerResult = winner.result
+    if (!winnerResult) return
+    const higherPending = legs.slice(0, winnerIndex).some(leg => leg.status === 'pending')
+    const elapsed = Date.now() - raceStartedAt
+    if (higherPending && !forceFallback && elapsed < 2500) {
+      if (softTimeoutHandle == null) {
+        softTimeoutHandle = BackgroundTimer.setTimeout(() => {
+          softTimeoutHandle = null
+          decide()
+        }, 2500 - elapsed)
+      }
+      return
+    }
+    verifying = true
+    void verifyWinnerUrl(upgradeWyHttps(winnerResult.url), winnerResult.type, params.musicInfo).then((verdict) => {
+      verifying = false
+      if (finished) return
+      if (verdict === 'reject' && !forceFallback && !raceTimedOut) {
+        winner.status = 'failed'
+        winner.result = null
+        decide()
+        return
+      }
+      if (verdict === 'reject') {
+        // 整场超时兜底：优先采纳其它暂存胜者，没有才采纳这条被拒的链
+        const otherIndex = legs.findIndex((leg, index) => index !== winnerIndex && leg.status === 'won')
+        finishWinner(otherIndex >= 0 ? otherIndex : winnerIndex, false)
+        return
+      }
+      finishWinner(winnerIndex, verdict === 'ok')
+    })
+  }
+
+  const onRaceTimeout = () => {
+    if (finished) return
+    raceTimedOut = true
+    if (legs.some(leg => leg.status === 'won')) decide(true)
+    else finish(null)
   }
 
   const unsubscribe = onFallbackScriptAction((event) => {
@@ -627,15 +771,14 @@ export const raceUserApiMusicUrl = async(
         if (!status || !result?.data?.url) {
           // 这条腿失败了：不吭声，等其它腿；全部腿都失败由这里收尾。
           raceLegs.delete(requestKey)
-         if (raceLegs.size === 0) finish(sawTooManyRequests ? { url: '', type: params.type, apiSourceId: '', apiSourceName: '', tooManyRequests: true } : null)
+         legs[owner.index].status = 'failed'
+         decide()
           return
         }
-        finish({
-          url: result.data.url,
-          type: result.data.type ?? params.type,
-          apiSourceId: owner.script.id,
-          apiSourceName: owner.script.name,
-        })
+        raceLegs.delete(requestKey)
+        legs[owner.index].status = 'won'
+        legs[owner.index].result = { url: result.data.url, type: result.data.type ?? params.type }
+        decide()
         break
       }
       default:
@@ -645,11 +788,12 @@ export const raceUserApiMusicUrl = async(
 
   try {
     // 先把所有脚本跑起来（同步执行；初始化失败的腿后面会直接报失败，不阻塞其它腿）。
-    for (const { runtime } of runtimes) runtime.execute()
+    raceStartedAt = Date.now()
+  for (const { runtime } of runtimes) runtime.execute()
     // 再同时向所有腿发 musicUrl 请求。
-    for (const { script, runtime } of runtimes) {
+    for (const [index, { script, runtime }] of runtimes.entries()) {
       const requestKey = `race__${Math.random().toString().slice(2)}`
-      raceLegs.set(requestKey, { script, runtime })
+      raceLegs.set(requestKey, { script, runtime, index })
       runtime.sendAction('request', {
         requestKey,
         data: {
@@ -662,7 +806,7 @@ export const raceUserApiMusicUrl = async(
         },
       })
     }
-    const timeoutHandle = BackgroundTimer.setTimeout(() => { finish(null) }, timeoutMs)
+    const timeoutHandle = BackgroundTimer.setTimeout(() => { onRaceTimeout() }, timeoutMs)
     const result = await racePromise
     BackgroundTimer.clearTimeout(timeoutHandle)
     return result
