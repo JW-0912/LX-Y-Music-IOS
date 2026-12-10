@@ -886,11 +886,16 @@ export const handleGetOnlineMusicUrl = async({
 
   // 跨平台换源：单音源直取失败 / 并行抢全失败后，先弹换源提示，再按平台
   // 挨个搜其它平台的同名歌曲取链（两处共用）。
-  const fallbackToOtherSource = async(err: any) => {
+  const fallbackToOtherSource = async(err: any, preSearched?: Promise<any>) => {
     userApiLog.info('[在线播放] 尝试切换到其他音源...')
     onToggleSource()
 
-    return getOtherSource(musicInfo).then(async(otherSource) => {
+    // preSearched 是抢链期间对冲启动的跨平台搜索（见下方 hedgeTimer）；
+    // 对冲搜索失败（null）时在这里重新搜，不拿失败结果当无结果。
+    const searchPromise = preSearched
+      ? preSearched.then((r: any) => r ?? getOtherSource(musicInfo))
+      : getOtherSource(musicInfo)
+    return searchPromise.then(async(otherSource) => {
       userApiLog.info(`[在线播放] 搜索到 ${otherSource.length} 个其他音源`)
       if (otherSource.length > 0) {
         userApiLog.info('[在线播放] 搜索到的音源列表:')
@@ -917,25 +922,37 @@ export const handleGetOnlineMusicUrl = async({
   // 不在抢之外再单独调它一次。抢的过程里不弹换源提示，抢赢直接返回；
   // 整轮都失败了才落到跨平台换源、那时才弹提示。
   if (allowToggleSource && getUserDefinedSourceList(musicInfo.source).length > 0) {
+    // 对冲搜索的 Promise 声明在 try 外，catch 回退时要用（见下方 hedgeTimer）。
+    let hedgeSearch: Promise<any> | null = null
     try {
       // 设置项在输入框里被清空时会存成空字符串（''），直接拿来比较会被当成 0，
       // 导致一次换源都不尝试；非正数 / NaN 一律回落到默认 5 次（同 master 第 2 轮）。
       const rawMaxRetry = Number(settingState.setting['player.toggleSourceMaxRetry'])
       const maxRetry = Number.isFinite(rawMaxRetry) && rawMaxRetry > 0 ? Math.trunc(rawMaxRetry) : 5
-      const raceResult = await tryUserDefinedSourceToggle({
-        musicInfo,
-        isRefresh,
-        maxRetry,
-        // 抢赢不弹“尝试切换到其他来源...”：点歌即抢是正常取链，不是换源失败。
-        // 提示只在整轮失败、落到跨平台换源时弹（见 fallbackToOtherSource）。
-        onToggleSource: () => {},
-        quality: targetQuality,
-      })
+      // 对冲：抢链 8 秒无胜者就并行启动跨平台搜索（只搜不取链）。抢链全失败
+      // 时回退直接用搜索结果，省掉串行搜索的最多 12 秒；抢赢则丢弃。
+      const hedgeTimer = setTimeout(() => {
+        hedgeSearch = getOtherSource(musicInfo).catch(() => null)
+      }, 8000)
+      let raceResult
+      try {
+        raceResult = await tryUserDefinedSourceToggle({
+          musicInfo,
+          isRefresh,
+          maxRetry,
+          // 抢赢不弹“尝试切换到其他来源...”：点歌即抢是正常取链，不是换源失败。
+          // 提示只在整轮失败、落到跨平台换源时弹（见 fallbackToOtherSource）。
+          onToggleSource: () => {},
+          quality: targetQuality,
+        })
+      } finally {
+        clearTimeout(hedgeTimer)
+      }
       return { url: raceResult.url, musicInfo: raceResult.musicInfo, quality: raceResult.quality, isFromCache: false }
     } catch (raceErr: any) {
       if (global.lx.isPlayedStop) throw raceErr
       userApiLog.info(`[在线播放] 并行抢链均失败（${raceErr?.message || raceErr}），尝试切换到其他音源...`)
-      return fallbackToOtherSource(raceErr)
+      return fallbackToOtherSource(raceErr, hedgeSearch ?? undefined)
     }
   }
 
