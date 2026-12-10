@@ -56,6 +56,7 @@ const Progress = ({
     seekEnabled,
     draging,
     dragProgressAnim,
+    dragProgressRef,
     onDragState,
     setDragProgress,
     onSetProgress,
@@ -66,7 +67,7 @@ const Progress = ({
   const activeColor = theme.isDark ? theme['c-font'] : theme['c-primary']
   // 非拖动进度条：对齐上游——播放 tick 直接落位，仅跳变 >2s 挂 180ms 标准曲线过渡
   // （结构同 iPhone 侧 ProgressBar）。位移像素由 onLayout 实测容器宽度换算。
-  const smoothValue = useSmoothProgressAnim(progress, duration)
+  const smoothValue = useSmoothProgressAnim(progress, duration, draging, dragProgressRef)
   const [barWidth, setBarWidth] = useState(0)
   const handleInnerLayout = useCallback(
     (e: LayoutChangeEvent) => { setBarWidth(e.nativeEvent.layout.width) },
