@@ -42,7 +42,6 @@ const KaraokeLyric = memo(({
     // 嵌套 Text 与纯文本的换行断点不同，行高会在切行瞬间突变（抖动 + 居中偏移）。
     if (!isActive) {
       stateRef.current = { index: -1, progress: 0 }
-      setState(stateRef.current)
       return
     }
     // 不可见：停掉 rAF 但**保留**当前进度，返回时首帧立即回到正确高亮，不会闪回未播放态。
@@ -64,12 +63,14 @@ const KaraokeLyric = memo(({
     return () => { cancelAnimationFrame(raf) }
   }, [words, lineTime, isActive, canTick])
 
+  const effectiveState = isActive ? state : { index: -1, progress: 0 }
+
   return (
     <Text style={style}>
       <KaraokeLine
         words={words}
-        activeWordIndex={state.index}
-        activeWordProgress={state.progress}
+        activeWordIndex={effectiveState.index}
+        activeWordProgress={effectiveState.progress}
         size={size}
         playedColor={playedColor}
         inactiveColor={inactiveColor}
