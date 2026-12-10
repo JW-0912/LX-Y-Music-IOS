@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import Lyric, { type Lines } from 'lrc-file-parser'
+import Lyric, { type Lines } from 'lrc-file-parser
 import { getPosition } from '@/plugins/player'
 import playerState from '@/store/player/state'
 import LxLyricPlayer, { type LxLyricWord } from '@/plugins/lxLyricPlayer'
@@ -15,12 +15,16 @@ const lxLyricParser = new LxLyricPlayer()
 const wordMapHooks: Array<() => void> = []
 
 // 歌词 ticker 的提前量（ms）：必须与下面 lrc-file-parser 构造时的 offset 选项同值。
-// ticker 内部时钟 = 音频真实位置 + LYRIC_OFFSET_MS，所以它总比音频早约 100ms 亮起新行；
-// 行级探针（verifyLyricLineSync）与重锚立即落行（anchorLyric）查行时必须用同一把
-// 「ticker 时钟」（引擎时间 + LYRIC_OFFSET_MS），否则每个换行边界都会出现
-// 「ticker 先亮新行 → 探针按原始时间判定失步 → 硬拽回旧行 → 再切回新行」的翻跳。
-// 注意：不要把这里改成 0——提前亮词是刻意设计，改掉会让歌词看着晚半拍。
-const LYRIC_OFFSET_MS = 100
+// ticker 内部时钟 = 音频真实位置 + LYRIC_OFFSET_MS；行级探针（verifyLyricLineSync）
+// 与重锚立即落行（anchorLyric）查行时必须用同一把「ticker 时钟」（引擎时间 +
+// LYRIC_OFFSET_MS），否则每个换行边界都会出现「ticker 先亮新行 → 探针按原始时间
+// 判定失步 → 硬拽回旧行 → 再切回新行」的翻跳。
+// 取值沿革：原 +100 是刻意的提前亮行（避免高亮看着慢半拍）。2026-12-10 AE 真机
+// 实测歌词比实际出声早亮约 1 秒：AE 回报的位置领先喇叭出声约 1 秒，+100 叠加其
+// 上。现改为 -900（相对原行为净延后 1000ms），ticker 整体对齐到出声时刻。逐字
+// 歌词时钟（audioClock）的同类补偿在 playProgress 的 LYRIC_CLOCK_COMPENSATION_MS，
+// 两处需同改。若换引擎/版本后回报的是真实出声位置，把此值改回 +100 附近再微调。
+const LYRIC_OFFSET_MS = -900
 
 const lrcTools = {
   isInited: false,
