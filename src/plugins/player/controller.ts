@@ -9,13 +9,13 @@ import { isAetherActive } from './aetherPlayer'
 import { getPositionStamped, elapsedSnapshotFields, isEmpty, setStop } from './utils'
 import { exitApp } from '@/core/common'
 import { isGettingUrlIdGateActive, playNext, setMusicUrl } from '@/core/player/player'
-import { getNextTryQuality, getLastTryQuality, removeMusicUrl } from '@/core/music/utils'
+import { getNextTryQuality, getLastTryQuality, removeMusicUrl, removeAllMusicUrl, markFailedSource } from '@/core/music/utils'
 import { setStatusText } from '@/core/player/playStatus'
 import playerState from '@/store/player/state'
 import settingState from '@/store/setting/state'
 import { pauseNowPlaying, playNowPlaying, reportNowPlayingBridgeFailure } from '@/utils/nativeModules/nowPlaying'
 import { startPreload, stopPreload } from '@/core/player/preload'
-import { savePlayInfo } from '@/utils/data'
+import { savePlayInfo, removeOtherSource } from '@/utils/data'
 import { addPlayHook } from '@/plugins/lyric'
 
 let isInitialized = false
@@ -62,6 +62,7 @@ export const initUnifiedPlayerController = () => {
         void playNext(true)
       } else {
         prevTimeoutId = playerState.musicInfo.id
+        void removeAllMusicUrl(playerState.playMusicInfo.musicInfo as LX.Music.MusicInfo).catch(() => {})
         if (playerState.playMusicInfo.musicInfo) setMusicUrl(playerState.playMusicInfo.musicInfo, true)
       }
     }, 25000)
@@ -120,6 +121,9 @@ export const initUnifiedPlayerController = () => {
       // ② 若音频 URL 无效则尝试刷新 2 次 URL
       if (retryNum < 2) {
         retryNum++
+        void removeAllMusicUrl(currentMusicInfo as LX.Music.MusicInfo).catch(() => {})
+        if ('source' in currentMusicInfo) markFailedSource(currentMusicInfo.id, currentMusicInfo.source)
+        void removeOtherSource(currentMusicInfo.id).catch(() => {})
         setMusicUrl(currentMusicInfo, true)
         setStatusText(global.i18n.t('player__refresh_url'))
         return
