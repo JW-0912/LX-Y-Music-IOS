@@ -707,11 +707,13 @@ export const tryUserDefinedSourceToggle = async({
   onToggleSource,
   quality,
   onlyPluginId,
+  timeoutMs,
 }: {
   musicInfo: LX.Music.MusicInfoOnline
   isRefresh: boolean
   maxRetry: number
   onlyPluginId?: string
+  timeoutMs?: number
   onToggleSource: (musicInfo?: LX.Music.MusicInfoOnline) => void
   // 点歌即抢时传降级后的目标音质（getPlayQuality 已按歌曲支持情况降级）；
   // 不传则沿用播放设置里的偏好音质（同 master 第 2 轮）。
@@ -745,7 +747,7 @@ export const tryUserDefinedSourceToggle = async({
   // 不动原生沙箱、不改当前已加载脚本、不碰 common.apiSource，抢完即销毁。
   // 超时放宽到 25 秒：万象单次取链实测 6-15 秒，8 秒一刀切会把慢音源误判失败。
   // 单条音源失败不弹换源提示，等这一轮全部出结果（或超时）再说。
-  const RACE_TIMEOUT_MS = onlyPluginId ? 12_000 : 25_000
+  const RACE_TIMEOUT_MS = timeoutMs ?? (onlyPluginId ? 12_000 : 25_000)
   // 限腿：并行腿越多越互相抢带宽/触发源站限流（原版与 Sollin 都是单脚本串行）
   const candidates = onlyPluginId ? sourceList.filter(s2 => s2.id === onlyPluginId) : sourceList.slice(0, Math.min(maxRetry, 3))
   if (!candidates.length) {
@@ -979,16 +981,20 @@ export const handleGetOnlineMusicUrl = async({
   }
   const deadline = Date.now() + 15_000
   const plugins = allowToggleSource ? getUserDefinedSourceList() : []
-  const pluginRounds: Array<string | undefined> = plugins.length ? plugins.map(p => p.id) : [undefined]
+  const currentPluginId = settingState.setting['common.apiSource']
+  const orderedPlugins = [...plugins].sort((a, b) => (a.id === currentPluginId ? -1 : b.id === currentPluginId ? 1 : 0))
+  const pluginRounds: Array<string | undefined> = orderedPlugins.length ? orderedPlugins.map(p => p.id) : [undefined]
   let lastErr: any = new Error(global.i18n.t('toggle_source_failed'))
   for (const pluginId of pluginRounds) {
     const platformInfos = [musicInfo]
     let otherLoaded = false
+    let pluginDead = false
     for (let pi = 0; pi < platformInfos.length; pi++) {
       const info = platformInfos[pi]
       for (const q of ladderFor(info)) {
         if (Date.now() > deadline) throw new Error('get music url timeout 15s')
         if (global.lx.isPlayedStop) throw lastErr
+        const attemptStart = Date.now()
         try {
           if (pluginId) {
             const r = await tryUserDefinedSourceToggle({
@@ -998,6 +1004,7 @@ export const handleGetOnlineMusicUrl = async({
               onToggleSource: () => {},
               quality: q,
               onlyPluginId: pluginId,
+              timeoutMs: Math.max(1000, Math.min(12_000, deadline - Date.now())),
             })
             const pluginName = plugins.find(p => p.id === pluginId)?.name ?? pluginId
             playerActions.setFetchSourceText(`${info.source} 平台 · ${pluginName} · ${r.quality}`)
@@ -1009,8 +1016,12 @@ export const handleGetOnlineMusicUrl = async({
         } catch (err: any) {
           lastErr = err
           if (err?.message == requestMsg.tooManyRequests) throw err
+          // 单次尝试耗时过长（多为超时/慢源）：跳过该插件剩余音质与平台，
+          // 避免一条死插件串行吃光 15 秒总限、轮不到能用的插件
+          if (pluginId && Date.now() - attemptStart > 4000) { pluginDead = true; break }
         }
       }
+      if (pluginDead) break
       if (!otherLoaded && allowToggleSource) {
         otherLoaded = true
         try {
