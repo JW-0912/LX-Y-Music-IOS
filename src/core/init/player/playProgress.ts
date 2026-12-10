@@ -537,11 +537,11 @@ export default () => {
   // 窗口超时自愈（2s），引擎在落点附近恢复播放时提前结束窗口（见 getCurrentTime
   // 与 syncFromEngine）。seekGen 代际计数：在途的位置快照/状态查询返回后，若期间
   // 用户又发起了新 seek，旧快照直接丢弃，防旧落点覆盖新窗口。
-let seekTargetPosition: number | null = null
+  let seekTargetPosition: number | null = null
   let seekHoldUntil = 0
   let seekGen = 0
   // —— seek 落地门（2026-12-10）——
-  // 2s 窗口会被快路径的接近采样提前关掉、或自然过期；关窗后回退守卫只拦 <2s 的
+    // 2s 窗口会被快路径的接近采样提前关掉、或自然过期；关窗后回退守卫只拦 <2s 的
   // 小回退，seek 前的远旧位置（差值 ≥2s）反而被放行发布，与目标值逐帧横跳
   // （真机录屏实测 174↔28 反复横跳 0.5~2s）。落地门独立于 2s 窗口：seek 发起后
   // 10s 内（与缓冲看门狗的 seek 意图宽限同尺度，FLAC seek 缓冲 5~8s 常见），
