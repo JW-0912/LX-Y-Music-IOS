@@ -87,6 +87,11 @@ RCT_EXTERN_METHOD(setOwnsAudioNowPlaying:(nonnull NSNumber *)enabled
                   resolver:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
 
+RCT_EXTERN_METHOD(setNowPlayingIdentity:(NSString *)title
+                  artist:(NSString *)artist
+                  artwork:(NSString *)artwork
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(setNowPlayingInfo:(NSDictionary *)info
                   resolver:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
