@@ -22,7 +22,7 @@ const SMALL_WINDOW_HEIGHT = 700
 // 历史 bug（2026-09-30 修）：原本只挂在 prev / 翻译 / next 上 —— prev 那份落在**整个块的
 // 顶部**（被 paddingVertical 吃掉），于是 prev ↔ current 之间是 **0pt**、current ↔ next 之间
 // 是 8pt。用户截图实测两处墨迹间距 6.2pt vs 14.1pt，差 7.9pt ≈ 一份 marginTop，正是这个。
-const LINE_GAP_NORMAL = 10
+const LINE_GAP_NORMAL = 12
 const LINE_GAP_SMALL = 6
 
 const FONT = {
