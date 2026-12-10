@@ -376,7 +376,7 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
     // 非强制 + 同一行 + 当前行已在可视舒适区内（距目标 < 15% 视高）则跳过本次滚动（防抖动）；
     // 跨行切换 / 强制场景无条件滚动到中央，保证高亮行与音频同步且居中。
     if (!force && !lineChanged && Math.abs(targetOffset - scrollYRef.current) < listHeight * 0.15) return
-      lastScrolledLineRef.current = index
+    lastScrolledLineRef.current = index
     if (force) {
       // force=true（切回歌词页 / 切歌 / 初次加载 / 拖动 / 点击）时立即定位，不用动画，避免高亮行“姗姗来迟”。
       try {
