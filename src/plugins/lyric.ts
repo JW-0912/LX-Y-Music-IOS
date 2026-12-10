@@ -21,13 +21,13 @@ const wordMapHooks: Array<() => void> = []
 // 判定失步 → 硬拽回旧行 → 再切回新行」的翻跳。
 // 取值沿革：原 +100 是刻意的提前亮行（避免高亮看着慢半拍）。2026-12-10 AE 真机
 // 实测歌词比实际出声早亮约 1 秒：AE 回报的位置领先喇叭出声约 1 秒，+100 叠加其
-// 上。一度改为 -900（相对原行为净延后 1000ms），真机复测反而晚约 300ms（不到
-// 半秒、稍微晚一点），即净延后过头约 300ms；现定 -600（净延后 700ms）对齐出声
-// 时刻。逐字歌词时钟（audioClock）的同类补偿在 playProgress 的
+// 上。一度改为 -900（相对原行为净延后 1000ms），真机复测晚约 300ms；再改 -600
+// （净延后 700ms）复测仍晚——录屏逐帧实测（人声起句前有停顿的两处干净样本）
+// 残余滞后 280~330ms。现定 -300（净延后 400ms），把这约 300ms 残余一并补掉。
+// 逐字歌词时钟（audioClock）的同类补偿在 playProgress 的
 // LYRIC_CLOCK_COMPENSATION_MS，两处需同改。若换引擎/版本后回报的是真实出声
 // 位置，把此值改回 +100 附近再微调。
-export const LYRIC_OFFSET_MS = -600
-
+export const LYRIC_OFFSET_MS = -300
 const lrcTools = {
   isInited: false,
   lrc: null as Lyric | null,
