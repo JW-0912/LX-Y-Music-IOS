@@ -641,7 +641,7 @@ export const getOnlineOtherSourceMusicUrl = async({
       userApiLog.info(`[换源播放] 最终音源: "${musicInfo.source}"`)
       userApiLog.info(`[换源播放] 歌曲: "${musicInfo.name}" - "${musicInfo.singer}"`)
       userApiLog.info(`[换源播放] 音质: ${type}`)
-      return { musicInfo, url, quality: type, isFromCache: false }
+      return { musicInfo, url, quality: type, isFromCache: false, verified: false }
     })
     .catch(async(err: any) => {
       if (err.message == requestMsg.tooManyRequests) {
@@ -657,6 +657,22 @@ export const getOnlineOtherSourceMusicUrl = async({
         retryedSource,
       })
     })
+}
+
+// 音源健康熔断：连败 3 次或撞 429 后冷却 90s，冷却腿只沉底不剔除，成功清零
+const sourceHealthMap = new Map<string, { failCount: number, coolUntil: number }>()
+
+const isSourceCooling = (id: string): boolean => (sourceHealthMap.get(id)?.coolUntil ?? 0) > Date.now()
+
+const recordSourceOutcome = (id: string, ok: boolean, tooManyRequests = false) => {
+  if (ok) {
+    sourceHealthMap.delete(id)
+    return
+  }
+  const health = sourceHealthMap.get(id) ?? { failCount: 0, coolUntil: 0 }
+  health.failCount += 1
+  if (tooManyRequests || health.failCount >= 3) health.coolUntil = Date.now() + 90_000
+  sourceHealthMap.set(id, health)
 }
 
 export const getUserDefinedSourceList = (
@@ -675,7 +691,11 @@ export const getUserDefinedSourceList = (
   return userApiState.list
     .filter(api => /^user_api/.test(api.id) && api.id !== excludeSourceId)
     .map(api => ({ id: api.id, name: api.name }))
-    .sort((a, b) => (a.id === currentSource ? 1 : 0) - (b.id === currentSource ? 1 : 0))
+    .sort((a, b) => {
+      const weightA = (isSourceCooling(a.id) ? 2 : 0) + (a.id === currentSource ? 1 : 0)
+      const weightB = (isSourceCooling(b.id) ? 2 : 0) + (b.id === currentSource ? 1 : 0)
+      return weightA - weightB
+    })
 }
 
 export const tryUserDefinedSourceToggle = async({
@@ -697,6 +717,7 @@ export const tryUserDefinedSourceToggle = async({
   musicInfo: LX.Music.MusicInfoOnline
   quality: LX.Quality
   isFromCache: boolean
+verified?: boolean
 }> => {
   const sourceList = getUserDefinedSourceList(musicInfo.source)
   const preferredQuality = quality ?? settingState.setting['player.playQuality']
@@ -729,14 +750,14 @@ export const tryUserDefinedSourceToggle = async({
   }
   if (global.lx.isPlayedStop) throw new Error(global.i18n.t('toggle_source_failed'))
 
-  const scripts: ParallelRaceScript[] = []
+  const scriptSlots: Array<ParallelRaceScript | undefined> = new Array(candidates.length)
   // 候选脚本并行读取（原串行逐个读存储，脚本多时白等）
-  await Promise.all(candidates.map(async(source) => {
+  await Promise.all(candidates.map(async(source, index) => {
     try {
       const scriptText = await getUserApiScript(source.id)
       if (!scriptText) return
       const info = userApiState.list.find(api => api.id === source.id)
-      scripts.push({
+      scriptSlots[index] = {
         id: source.id,
         name: source.name,
         description: info?.description ?? '',
@@ -744,12 +765,13 @@ export const tryUserDefinedSourceToggle = async({
         author: info?.author ?? '',
         homepage: info?.homepage ?? '',
         script: scriptText,
-      })
+      }
     } catch (err: any) {
       console.log(`[播放策略] [切换音源]   读音源 "${source.name}" 脚本失败: ${err?.message || err}`)
     }
   }))
-  if (!scripts.length) throw new Error(global.i18n.t('toggle_source_failed'))
+  const scripts = scriptSlots.filter((script): script is ParallelRaceScript => !!script)
+if (!scripts.length) throw new Error(global.i18n.t('toggle_source_failed'))
 
   console.log(`[播放策略] [切换音源] 并行抢链: ${scripts.map(s => s.name).join(' / ')}，超时 ${RACE_TIMEOUT_MS / 1000} 秒`)
   const raceResult = await raceUserApiMusicUrl(
@@ -757,7 +779,8 @@ export const tryUserDefinedSourceToggle = async({
     { source: musicInfo.source, type: preferredQuality, musicInfo: toOldMusicInfo(musicInfo) },
     { timeoutMs: RACE_TIMEOUT_MS },
   )
-  if (raceResult?.tooManyRequests) throw new Error(requestMsg.tooManyRequests)
+  raceResult?.legs?.forEach(leg => recordSourceOutcome(leg.apiSourceId, leg.ok, raceResult.tooManyRequests))
+if (raceResult?.tooManyRequests) throw new Error(requestMsg.tooManyRequests)
   if (raceResult?.url) {
     if (global.lx.isPlayedStop) throw new Error(global.i18n.t('toggle_source_failed'))
     console.log('[播放策略] [切换音源] ========== 并行抢链成功! ==========')
@@ -766,8 +789,9 @@ export const tryUserDefinedSourceToggle = async({
     return {
       url: raceResult.url,
       musicInfo,
-      quality: preferredQuality,
+      quality: raceResult.type,
       isFromCache: false,
+      verified: raceResult.verified,
     }
   }
   console.log('[播放策略] [切换音源] ========== 所有音源并行抢链均失败 ==========')
@@ -794,6 +818,7 @@ export const handleGetOnlineMusicUrl = async({
   musicInfo: LX.Music.MusicInfoOnline
   quality: LX.Quality
   isFromCache: boolean
+verified?: boolean
 }> => {
   if (!(await global.lx.apiInitPromise[0])) {
     userApiLog.error('[在线播放] API 未初始化，无法获取播放地址')
@@ -847,7 +872,7 @@ export const handleGetOnlineMusicUrl = async({
   if (cachedUrl && !isRefresh) {
     userApiLog.info('[在线播放] 命中缓存，直接返回播放地址')
     userApiLog.info('[在线播放] ========== 获取成功 ==========')
-    return { url: cachedUrl, musicInfo, quality: targetQuality, isFromCache: true }
+    return { url: cachedUrl, musicInfo, quality: targetQuality, isFromCache: true, verified: undefined }
   }
 
   const tryGetMusicUrlWithFallback = async(qualities: LX.Quality[]): Promise<{ url: string, type: LX.Quality }> => {
@@ -967,7 +992,7 @@ export const handleGetOnlineMusicUrl = async({
       } finally {
         clearTimeout(hedgeTimer)
       }
-      return { url: raceResult.url, musicInfo: raceResult.musicInfo, quality: raceResult.quality, isFromCache: false }
+      return { url: raceResult.url, musicInfo: raceResult.musicInfo, quality: raceResult.quality, isFromCache: false, verified: raceResult.verified }
     } catch (raceErr: any) {
       if (global.lx.isPlayedStop) throw raceErr
       if (raceErr?.message == requestMsg.tooManyRequests) throw raceErr
@@ -979,7 +1004,7 @@ export const handleGetOnlineMusicUrl = async({
   // 没有可抢的音源（未导入任何自定义音源）或不允许换源：走原来的单音源直取。
   return tryGetMusicUrlWithFallback(fallbackQualities)
     .then(({ url, type }) => {
-      return { musicInfo, url, quality: type, isFromCache: false }
+      return { musicInfo, url, quality: type, isFromCache: false, verified: false }
     })
     .catch(async(err: any) => {
       if (!allowToggleSource) {
