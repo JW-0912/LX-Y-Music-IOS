@@ -74,13 +74,16 @@ export default memo(() => {
 
   return (
     <View style={styles.row}>
-      <Badge type="tertiary">{abbr}</Badge>
       {fetchSourceText
         ? <>
-            <Text style={styles.fetchText}>{fetchSourceText.split(' · ').slice(1, -1).join(' · ')}</Text>
+            <Badge type="secondary">{fetchSourceText.split(' · ').slice(1, -1).join(' · ')}</Badge>
+            <Badge type="tertiary">{abbr}</Badge>
             <Badge type="sq">{fetchSourceText.split(' · ').pop()}</Badge>
           </>
-        : qualityBadge ? <Badge type={qualityBadge.type}>{qualityBadge.label}</Badge> : null}
+        : <>
+            <Badge type="tertiary">{abbr}</Badge>
+            {qualityBadge ? <Badge type={qualityBadge.type}>{qualityBadge.label}</Badge> : null}
+          </>}
     </View>
   )
 })
