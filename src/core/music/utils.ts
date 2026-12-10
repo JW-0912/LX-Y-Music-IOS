@@ -793,6 +793,7 @@ export const tryUserDefinedSourceToggle = async({
     console.log('[播放策略] [切换音源] ========== 并行抢链成功! ==========')
     console.log(`[播放策略] [切换音源] 胜出音源: "${raceResult.apiSourceName}" (${raceResult.apiSourceId})`)
     onToggleSource(musicInfo)
+    playerActions.setFetchSourceText(`${musicInfo.source} 平台 · ${raceResult.apiSourceName} · ${raceResult.type}`)
     return {
       url: raceResult.url,
       musicInfo,
