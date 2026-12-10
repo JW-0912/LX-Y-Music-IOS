@@ -202,7 +202,9 @@ export const findMusic = async(musicInfo) => {
         item.fAlbumName = filterStr(String(item.albumName ?? '').toLowerCase())
         item.fInterval = getIntv(item.interval)
 
-        if (!isEqualsInterval(item.fInterval)) {
+        // Live 版时长常与录音室版差很多，带 live/现场标记时放宽时长校验
+        const isLiveItem = /live|现场/i.test(item.name || '')
+        if (!isLiveItem && !isEqualsInterval(item.fInterval)) {
           item.name = null
           continue
         }
