@@ -174,11 +174,18 @@ export const findMusic = async(musicInfo) => {
   const isEqualsInterval = (intv) => {
     // 如果本地时长为0（如WebDAV文件），跳过时长匹配
     if (!fInterval || !intv) return true
-    return Math.abs(fInterval - intv) < 5
+    return Math.abs(fInterval - intv) <= 3
   }
   const isIncludesName = (name) => fMusicName.includes(name) || name.includes(fMusicName)
-  const isIncludesSinger = (singer) =>
-    fSinger ? fSinger.includes(singer) || singer.includes(fSinger) : true
+  // 精准歌手匹配（用户 2026-12-11 亲定）：歌手必须完全一致，或多歌手时
+  // 至少一位完全一致；不再用子串包含凑合（会把同名翻唱/他人版本认成原唱）。
+  const singerSet = (str) => new Set(String(str || '').split(singersRxp).map(x => filterStr(x).toLowerCase()).filter(Boolean))
+  const targetSingers = singerSet(singer)
+  const isIncludesSinger = (itemSinger) => {
+    if (!targetSingers.size) return true
+    const set = singerSet(itemSinger)
+    return [...targetSingers].some(x => set.has(x))
+  }
   const isEqualsAlbum = (album) => (fAlbumName ? fAlbumName == album : true)
 
   const result = lists
@@ -196,14 +203,14 @@ export const findMusic = async(musicInfo) => {
           item.name = null
           continue
         }
-        if (item.fMusicName == fMusicName && isIncludesSinger(item.fSinger)) {
+        if (item.fMusicName == fMusicName && isIncludesSinger(item.singer)) {
           return item
         }
       }
       // 优先级2：歌手完全相等 + 歌名包含
       for (const item of source.list) {
         if (item.name == null) continue
-        if (item.fSinger == fSinger && isIncludesName(item.fMusicName)) {
+        if (isIncludesSinger(item.singer) && item.fMusicName == fMusicName) {
           return item
         }
       }
@@ -212,8 +219,8 @@ export const findMusic = async(musicInfo) => {
         if (item.name == null) continue
         if (
           isEqualsAlbum(item.fAlbumName) &&
-          isIncludesSinger(item.fSinger) &&
-          isIncludesName(item.fMusicName)
+          isIncludesSinger(item.singer) &&
+          item.fMusicName == fMusicName
         ) {
           return item
         }
