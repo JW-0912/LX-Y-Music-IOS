@@ -263,3 +263,7 @@ export const b64DecodeUnicode = (str: string) => {
   // Going backwards: from bytestream, to percent-encoding, to original string.
   return Buffer.from(str, 'base64').toString()
 }
+
+
+export const upgradeWyHttps = (url: string): string =>
+  url.replace(/^http:\/\/([^/]+\.music\.126\.net)(?=\/)/, 'https://$1')
