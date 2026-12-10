@@ -11,12 +11,14 @@ import {
 import {
   clearTracks,
   ensureCurrentTrackMetadata,
+  formatNowPlayingTitleLine,
   invalidateTrackMetadata,
   loadTrackPlayerResource,
 } from '../trackPlayerCore'
 import {
   getAetherTrackId,
   resetAetherPlayback,
+  setAetherNowPlayingIdentity,
   shouldUseAetherPlayer,
   startAetherPlayback,
 } from '../aetherPlayer'
@@ -57,15 +59,22 @@ export const loadPlaybackResource = async({
         await TrackPlayer.stop().catch(() => {})
       })
       clearTracks()
+      const trackTitle = ('progress' in musicInfo ? musicInfo.metadata.musicInfo.name : musicInfo.name) ?? 'Unknow'
+      const trackArtist = ('progress' in musicInfo ? musicInfo.metadata.musicInfo.singer : musicInfo.singer) ?? 'Unknow'
+      const trackArtwork = 'progress' in musicInfo
+        ? (typeof musicInfo.metadata.musicInfo.meta.picUrl == 'string' ? musicInfo.metadata.musicInfo.meta.picUrl : undefined)
+        : (typeof musicInfo.meta.picUrl == 'string' ? musicInfo.meta.picUrl : undefined)
+      // Pre-stage the identity into AE before playback starts, so its Now
+      // Playing session (Dynamic Island / lock screen) is not blank. The
+      // native side resolves once the text is staged; artwork follows.
+      await setAetherNowPlayingIdentity(formatNowPlayingTitleLine(trackTitle, trackArtist), '', trackArtwork ?? '').catch(() => {})
       const playbackInfo = await startAetherPlayback(musicInfo, url, time, shouldAutoStart, quality ?? null)
       global.lx.playerTrackId = getAetherTrackId()
       ensureCurrentTrackMetadata({
-        title: ('progress' in musicInfo ? musicInfo.metadata.musicInfo.name : musicInfo.name) ?? 'Unknow',
-        artist: ('progress' in musicInfo ? musicInfo.metadata.musicInfo.singer : musicInfo.singer) ?? 'Unknow',
+        title: trackTitle,
+        artist: trackArtist,
         album: ('progress' in musicInfo ? musicInfo.metadata.musicInfo.meta.albumName : musicInfo.meta.albumName) ?? undefined,
-        artwork: 'progress' in musicInfo
-          ? (typeof musicInfo.metadata.musicInfo.meta.picUrl == 'string' ? musicInfo.metadata.musicInfo.meta.picUrl : undefined)
-          : (typeof musicInfo.meta.picUrl == 'string' ? musicInfo.meta.picUrl : undefined),
+        artwork: trackArtwork,
         duration: playbackInfo.duration,
         elapsedTime: playbackInfo.position,
       })
