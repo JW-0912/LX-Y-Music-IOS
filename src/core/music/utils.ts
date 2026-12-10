@@ -694,8 +694,8 @@ export const getUserDefinedSourceList = (
     .filter(api => /^user_api/.test(api.id) && api.id !== excludeSourceId)
     .map(api => ({ id: api.id, name: api.name }))
     .sort((a, b) => {
-      const weightA = (isSourceCooling(a.id) ? 2 : 0) + (a.id === currentSource ? 1 : 0)
-      const weightB = (isSourceCooling(b.id) ? 2 : 0) + (b.id === currentSource ? 1 : 0)
+      const weightA = (isSourceCooling(a.id) ? 2 : 0) + (a.id === currentSource ? -1 : 0)
+      const weightB = (isSourceCooling(b.id) ? 2 : 0) + (b.id === currentSource ? -1 : 0)
       return weightA - weightB
     })
 }
@@ -750,7 +750,7 @@ export const tryUserDefinedSourceToggle = async({
   // 单条音源失败不弹换源提示，等这一轮全部出结果（或超时）再说。
   const RACE_TIMEOUT_MS = timeoutMs ?? (onlyPluginId ? 12_000 : 25_000)
   // 限腿：并行腿越多越互相抢带宽/触发源站限流（原版与 Sollin 都是单脚本串行）
-  const candidates = onlyPluginId ? sourceList.filter(s2 => s2.id === onlyPluginId) : sourceList.slice(0, Math.min(maxRetry, 3))
+  const candidates = onlyPluginId ? sourceList.filter(s2 => s2.id === onlyPluginId) : sourceList.slice(0, Math.max(maxRetry, 6))
   if (!candidates.length) {
     console.log('[播放策略] [切换音源] 没有可用的自定义音源')
     throw new Error(global.i18n.t('toggle_source_failed'))
