@@ -3,7 +3,7 @@ import { type TextStyle } from 'react-native'
 import Text from '@/components/common/Text'
 import KaraokeLine from './KaraokeLine'
 import { audioClock } from '@/core/player/audioClock'
-import { getWordState } from '@/plugins/lyric'
+import { getWordState, getLyricOffsetMs } from '@/plugins/lyric'
 import type { LxLyricWord } from '@/plugins/lxLyricPlayer'
 import { useAppActive, usePlayDetailCovered } from '@/store/common/hook'
 
@@ -51,7 +51,9 @@ const KaraokeLyric = memo(({
     const tick = () => {
       // audioClock 返回秒，歌词时间为毫秒
       const t = audioClock.getTime() * 1000
-      let s = getWordState(words, t - lineTime)
+      // 逐字时钟与行级时钟绑死：行在引擎时间+偏移到达行时间时亮起，第一个字
+      // 必须同一时刻开始扫亮（人声开口那一刻），不能再等一个偏移量。
+      let s = getWordState(words, t - lineTime + getLyricOffsetMs())
       const prev = stateRef.current
       // 单调守卫：同一行内扫亮只进不退。引擎位置采样/锚点重校会让外推时钟
       // 小幅回跳，逐字进度跟着缩回去再亮回来，就是用户看到的「亮一下又缩
