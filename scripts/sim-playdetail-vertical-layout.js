@@ -49,7 +49,7 @@ const SONGINFO = {
   // 「歌曲歌手名再上移一点」→ 改为 18：该块整体上移 8pt，三行歌词位置不动
   // （信息块在封面页容器里是贴底的，加大取两块的间距 = 上面那块上移）。
   marginBottomLegacy: 10,
-  marginBottom: 18,
+  marginBottom: 30,
 }
 // 迷你歌词：3 行歌词（上16 / 当前20 / 下16）+ 可选翻译行(15) + paddingVertical。
 // 行高 = 该行命中字体的自然行高（约 1.3em）。注意这是**估计值**：中文命中 PingFang(≈1.4em)、
@@ -155,6 +155,7 @@ const SE = { screenH: 667, statusBarH: 26, playerH: 215 }
     paddingBottom: prodPaddingBottom(SE.screenH),
     miniLyric: smallMini,
     isSmallWindow: true,
+    songInfoMarginBottom: 4,
   })
   console.log(`  小屏生产方案（1 行 + 字号 17 + pb=${prodPaddingBottom(SE.screenH)}）：free=${small.free.toFixed(0)}pt → 溢出=${small.overflow}`)
   check('小屏生产方案不溢出', !small.overflow, `free=${small.free}`)
@@ -197,7 +198,8 @@ console.log('2026-09-30 本轮：三行歌词间距一致 + 歌名块上移 8pt'
 console.log('='.repeat(78))
 
 // 与 MiniLyric 的 LINE_GAP_NORMAL 对齐（契约里会校验两者一致）
-const LINE_GAP = 8
+const LINE_GAP = 12
+const LINE_GAP_HISTORICAL = 8 // 2026-09-30 实测时行距
 
 // ---- 实测基线：用户截图（887x1920 px = 390x844pt，scale 2.274）逐像素扫描墨迹 ----
 const MEASURED = {
@@ -214,14 +216,14 @@ const MEASURED = {
   const gPrevCur = MEASURED.lyricCurrent[0] - MEASURED.lyricPrev[1]
   const gCurNext = MEASURED.lyricNext[0] - MEASURED.lyricCurrent[1]
   const slackUp = gPrevCur - 0 // 旧实现：prev ↔ current 之间没有 marginTop
-  const slackDown = gCurNext - LINE_GAP // 旧实现：只有 next 带一份
+  const slackDown = gCurNext - LINE_GAP_HISTORICAL // 旧实现：只有 next 带一份
   const albumToFirst = MEASURED.lyricPrev[0] - MEASURED.album[1]
   console.log(`  实测墨迹间距：上一行↔当前行 ${gPrevCur.toFixed(1)}pt ／ 当前行↔下一行 ${gCurNext.toFixed(1)}pt（差 ${(gCurNext - gPrevCur).toFixed(1)}pt）`)
   console.log(`  扣掉 marginTop 后的行盒外余量之和：${slackUp.toFixed(1)}pt ／ ${slackDown.toFixed(1)}pt（差 ${Math.abs(slackUp - slackDown).toFixed(1)}pt）`)
   console.log(`  专辑 → 首行歌词：${albumToFirst.toFixed(1)}pt`)
-  check('实测两处间隙之差 ≈ 一份 marginTop（8±0.6pt）⇒ 根因是 marginTop 挂错行', Math.abs((gCurNext - gPrevCur) - LINE_GAP) <= 0.6, `diff=${(gCurNext - gPrevCur).toFixed(1)}`)
+  check('实测两处间隙之差 ≈ 一份 marginTop（8±0.6pt）⇒ 根因是 marginTop 挂错行', Math.abs((gCurNext - gPrevCur) - LINE_GAP_HISTORICAL) <= 0.6, `diff=${(gCurNext - gPrevCur).toFixed(1)}`)
   check('扣掉 marginTop 后两处余量之和几乎相等（差 < 0.5pt）⇒ 排除「中英文字体自然行高不同」这个假设', Math.abs(slackUp - slackDown) < 0.5)
-  const fixed = [slackUp + LINE_GAP, slackDown + LINE_GAP]
+  const fixed = [slackUp + LINE_GAP_HISTORICAL, slackDown + LINE_GAP_HISTORICAL]
   check(`新实现（两处各一份 marginTop）预测两处墨迹间距相等：${fixed[0].toFixed(1)} vs ${fixed[1].toFixed(1)}pt`, Math.abs(fixed[0] - fixed[1]) < 0.5)
 }
 
@@ -238,7 +240,7 @@ const MEASURED = {
   check('旧实现：prev ↔ current 之间 0pt（marginTop 落到了块顶）', heightOld === PV * 2 + LINE_GAP + H_NEIGHBOR + H_CURRENT + LINE_GAP + H_NEIGHBOR)
   check('新实现：两个间隙各一份 marginTop', heightNew - PV * 2 === H_NEIGHBOR + 2 * LINE_GAP + H_CURRENT + H_NEIGHBOR)
   check('块高不变（prev 那份挪到 current，margin 总数不变 ⇒ 无净位移）', heightOld === heightNew, `${heightOld} vs ${heightNew}`)
-  check('模型 miniLyricHeight() 与新实现一致（每个间隙一份）', modelHeight === 120, `h=${modelHeight}`)
+  check('模型 miniLyricHeight() 与新实现一致（每个间隙一份）', modelHeight === 132, `h=${modelHeight}`)
 }
 
 // ---- 位置：歌名块上移 8pt、歌词块不动、不溢出 ----
@@ -251,7 +253,7 @@ const MEASURED = {
   console.log(`  歌名块上移 ${nameShift.toFixed(0)}pt（红框上边 ${(before.infoTop + SONGINFO.marginTop).toFixed(0)} → ${(after.infoTop + SONGINFO.marginTop).toFixed(0)}pt）`)
   console.log(`  歌词块顶 ${(before.infoBottom - newMiniTr).toFixed(0)} → ${(after.infoBottom - newMiniTr).toFixed(0)}pt；块底 ${after.infoBottom.toFixed(0)}pt（容器底 ${after.containerBottom.toFixed(0)}pt）`)
   console.log(`  中缝 ${before.gap.toFixed(0)} → ${after.gap.toFixed(0)}pt`)
-  check('歌名块恰好上移 8pt（marginBottom 10 → 18）', Math.abs(nameShift - 8) < 0.01, `shift=${nameShift.toFixed(2)}`)
+  check('歌名块恰好上移 20pt（marginBottom 10 → 30）', Math.abs(nameShift - 20) < 0.01, `shift=${nameShift.toFixed(2)}`)
   check('三行歌词块整体位置不变（块高不变 + paddingBottom 未变）', Math.abs(before.infoBottom - after.infoBottom) < 0.01)
   check('上移后不溢出、信息块不压到控制条', !after.overflow && after.infoBottom <= after.containerBottom)
   check('信息块底部仍留 >=10pt 呼吸空间', after.containerBottom - after.infoBottom >= 10)
@@ -280,7 +282,7 @@ const MEASURED = {
     out.push({ name: 'JSX 里 prev 行用 prevStyle（有歌词 + 空占位两处）', ok: (miniSrc.match(/style=\{prevStyle\}/g) || []).length >= 2 })
     out.push({ name: 'JSX 里当前行用 contentStyle、次级行用 subLineStyle', ok: /style=\{contentStyle\}/.test(miniSrc) && /style=\{subLineStyle\}/.test(miniSrc) })
     out.push({ name: `模型行距与实现一致（实现 ${gapImpl} / 模型 ${LINE_GAP}）`, ok: gapImpl === LINE_GAP })
-    out.push({ name: 'SongInfo 歌名块已上移（marginBottom 18）且小屏仍有独立 override', ok: /marginBottom: 18,/.test(songSrc) && /isSmallWindow && \{ marginTop: 8, marginBottom: 4 \}/.test(songSrc) })
+    out.push({ name: 'SongInfo 歌名块已上移（marginBottom 30）且小屏仍有独立 override', ok: /marginBottom: 30,/.test(songSrc) && /isSmallWindow && \{ marginTop: 8, marginBottom: 4 \}/.test(songSrc) })
     return out
   }
   for (const r of contract(MINI, SONG)) check(r.name, r.ok)
@@ -289,8 +291,8 @@ const MEASURED = {
     { label: '① marginTop 挪回 prev（这次修的 bug 复发）', file: 'mini', from: 'const prevStyle = useMemo<StyleProp<TextStyle>>(() => ({ textAlign }), [textAlign])', to: 'const prevStyle = useMemo<StyleProp<TextStyle>>(() => ({ textAlign, marginTop: lineGap }), [textAlign, lineGap])' },
     { label: '② prev 行改回 subLineStyle', file: 'mini', from: 'style={prevStyle}', to: 'style={subLineStyle}' },
     { label: '③ 次级行样式丢掉 marginTop（下一行间隙消失）', file: 'mini', from: 'const subLineStyle = useMemo<StyleProp<TextStyle>>(() => ({ textAlign, marginTop: lineGap }), [textAlign, lineGap])', to: 'const subLineStyle = useMemo<StyleProp<TextStyle>>(() => ({ textAlign }), [textAlign])' },
-    { label: '④ 实现行距改成 12 而模型没跟（模型与实现脱钩）', file: 'mini', from: 'const LINE_GAP_NORMAL = 8', to: 'const LINE_GAP_NORMAL = 12' },
-    { label: '⑤ 歌名块 marginBottom 退回 10（本次需求被回滚）', file: 'song', from: 'marginBottom: 18,', to: 'marginBottom: 10,' },
+    { label: '④ 实现行距改成 16 而模型没跟（模型与实现脱钩）', file: 'mini', from: 'const LINE_GAP_NORMAL = 12', to: 'const LINE_GAP_NORMAL = 16' },
+    { label: '⑤ 歌名块 marginBottom 退回 10（本次需求被回滚）', file: 'song', from: 'marginBottom: 30,', to: 'marginBottom: 10,' },
   ]
   for (const t of tampers) {
     const base = t.file === 'mini' ? MINI : SONG
