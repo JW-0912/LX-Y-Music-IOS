@@ -182,7 +182,9 @@ export const findMusic = async(musicInfo) => {
   const isIncludesName = (name) => fMusicName.includes(name) || name.includes(fMusicName)
   // 精准歌手匹配（用户 2026-12-11 亲定）：歌手必须完全一致，或多歌手时
   // 至少一位完全一致；不再用子串包含凑合（会把同名翻唱/他人版本认成原唱）。
-  const singerSet = (str) => new Set(String(str || '').split(singersRxp).map(x => filterStr(x).toLowerCase()).filter(Boolean))
+  const SINGER_ALIAS = { 'a-lin': '黄丽玲', 'jay chou': '周杰伦', 'jolin tsai': '蔡依林', 'eason chan': '陈奕迅', 'g.e.m.': '邓紫棋', 'gem': '邓紫棋', 'jj lin': '林俊杰', 'leehom wang': '王力宏', 'stefanie sun': '孙燕姿', 'mayday': '五月天', 'sodagreen': '苏打绿', 'khalil fong': '方大同', 'david tao': '陶喆', 'a-mei': '张惠妹', 'rainie yang': '杨丞琳', 'cyndi wang': '王心凌', 'angela chang': '张韶涵', 'fish leong': '梁静茹', 'tanya chua': '蔡健雅', 'a-yue': '张震岳' }
+const canonSinger = (n) => SINGER_ALIAS[n.trim().toLowerCase()] ?? n.trim()
+const singerSet = (str) => new Set(String(str || '').split(singersRxp).map(x => filterStr(x).toLowerCase()).filter(Boolean))
   const targetSingers = singerSet(singer)
   const isIncludesSinger = (itemSinger) => {
     if (!targetSingers.size) return true
