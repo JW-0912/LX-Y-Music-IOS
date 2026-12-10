@@ -109,14 +109,12 @@ export default memo(({ componentId }: { componentId: string }) => {
         )}
       </View>
 
-      <SourceQualityBadge />
-
       <View style={styles.artistWrapper}>
         {artists.length > 0 ? (
           <View style={styles.artistRow}>
             {artists.map((artist, index) => (
               <TouchableOpacity key={artist.id || index} onPress={() => { handleArtistPress(artist) }}>
-                <Text numberOfLines={1} size={16} color={(theme as unknown as Record<string, string>)['c-font-secondary']}>
+                <Text numberOfLines={1} size={18} color={(theme as unknown as Record<string, string>)['c-font-secondary']}>
                   {artist.name}
                   {index < artists.length - 1 ? '、' : ''}
                 </Text>
@@ -125,7 +123,7 @@ export default memo(({ componentId }: { componentId: string }) => {
           </View>
         ) : (
           <TouchableOpacity onPress={() => { void handleShowArtistDetail(componentId, musicInfo as LX.Music.MusicInfoOnline) }}>
-            <Text numberOfLines={1} size={16} color={(theme as unknown as Record<string, string>)['c-font-secondary']}>
+            <Text numberOfLines={1} size={18} color={(theme as unknown as Record<string, string>)['c-font-secondary']}>
               {artistText}
             </Text>
           </TouchableOpacity>
@@ -139,6 +137,8 @@ export default memo(({ componentId }: { componentId: string }) => {
           </Text>
         </TouchableOpacity>
       ) : null}
+
+      <SourceQualityBadge />
     </View>
   )
 })
