@@ -177,7 +177,7 @@ export const findMusic = async(musicInfo) => {
   const isEqualsInterval = (intv) => {
     // 如果本地时长为0（如WebDAV文件），跳过时长匹配
     if (!fInterval || !intv) return true
-    return Math.abs(fInterval - intv) <= 3
+    return Math.abs(fInterval - intv) < 5
   }
   const isIncludesName = (name) => fMusicName.includes(name) || name.includes(fMusicName)
   // 精准歌手匹配（用户 2026-12-11 亲定）：歌手必须完全一致，或多歌手时
@@ -187,7 +187,9 @@ export const findMusic = async(musicInfo) => {
   const isIncludesSinger = (itemSinger) => {
     if (!targetSingers.size) return true
     const set = singerSet(itemSinger)
-    return [...targetSingers].some(x => set.has(x))
+    if ([...targetSingers].some(x => set.has(x))) return true
+    const fItem = filterStr(sortSingle(itemSinger)).toLowerCase()
+    return fSinger ? fSinger.includes(fItem) || fItem.includes(fSinger) : true
   }
   const isEqualsAlbum = (album) => (fAlbumName ? fAlbumName == album : true)
 
