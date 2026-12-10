@@ -24,6 +24,11 @@ import { play as resyncLyricToEngine, handlePlay as anchorLyricToEngineTime, ver
 // 拖动预览用：直接把歌词 ticker 锚到手指目标行（暂停在那行，不随墙钟推进）。
 import { anchorLyric as anchorLyricPreview } from '@/plugins/lyric'
 import { onUnifiedPlayerEvent } from '@/plugins/player/engine'
+import {
+  updateScrobbleInfo,
+  updateScrobblePlayTime,
+  updateScrobbleTotalTime,
+} from '@/core/player/scrobble'
 
 // 逐字歌词时钟（audioClock）锚定补偿（ms）：2026-12-10 AE 真机实测，引擎回报
 // 位置领先喇叭实际出声约 1 秒，audioClock 若按引擎原值锚定，逐字高亮整体早亮。
@@ -32,12 +37,6 @@ import { onUnifiedPlayerEvent } from '@/plugins/player/engine'
 // 补偿在 plugins/lyric 的 LYRIC_OFFSET_MS（-900 = +100 提前量 - 1000ms 领先），
 // 两处需同改。
 const LYRIC_CLOCK_COMPENSATION_MS = 1000
-
-import {
-  updateScrobbleInfo,
-  updateScrobblePlayTime,
-  updateScrobbleTotalTime,
-} from '@/core/player/scrobble'
 
 // 对齐上游 usePlaybackPersistence 的保存语义：始终持久化播放位置，
 // time 按开关取值——「记住播放进度」开启存真实进度，关闭存 0（下次从头播）。
