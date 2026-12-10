@@ -35,6 +35,7 @@ import {
   seekAether,
   setAetherRate,
   setAetherVolume,
+  setNowPlayingIdentity,
   stopAether,
   type AetherPlayerEvent,
 } from '@/utils/nativeModules/aetherPlayer'
@@ -196,6 +197,12 @@ export const getAetherPlaybackState = async() => {
 export const setAetherPlaybackVolume = async(volume: number) => {
   if (!currentTrackId) return
   await setAetherVolume(volume).catch(() => {})
+}
+
+// Stage the Now Playing identity into AE so its AVPlayer session (Dynamic
+// Island / lock screen) shows the same title/artist/artwork as the app.
+export const setAetherNowPlayingIdentity = async(title: string, artist: string, artwork: string) => {
+  return setNowPlayingIdentity(title, artist, artwork)
 }
 
 export const setAetherPlaybackRate = async(rate: number) => {
