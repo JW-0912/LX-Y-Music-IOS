@@ -95,7 +95,7 @@ export default memo(({ componentId }: { componentId: string }) => {
         <TouchableOpacity onPress={handleSongNamePress} activeOpacity={0.6} style={styles.songNameTouch}>
           <Text
             numberOfLines={1}
-            size={28}
+            size={30}
             color={theme['c-font']}
             style={styles.songName}
           >
