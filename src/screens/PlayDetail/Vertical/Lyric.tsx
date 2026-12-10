@@ -673,8 +673,13 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
     activeRef.current = active
     // 拖动进度条 / 跳转 / 恢复播放等用户动作（force）期间立即无动画定位；
     // 普通播放推进交给每帧连续滚动循环（scrollToActiveContinuous），实现平滑上移而非逐行跳变。
+    // 例外（2026-12-10）：force 窗口内的相邻行翻转（与当前滚动目标相差 ≤1 行）不
+    // 硬跳。seek 落地后的探针回拉（N→N−1→N）与快速连续切行（说唱段）都会在窗口
+    // 内连翻相邻行，逐次硬跳表现为整页闪烁（真机录屏实证）；相邻行交给弹簧滑过
+    // 去即可，远距离（>1 行）才是 seek 的真正落点、才值得硬跳一步到位。
     if (force) {
-      handleScrollToActive(lineRef.current.line, true)
+      const dist = Math.abs(lineRef.current.line - lastContinuousIndexRef.current)
+      if (dist > 1) handleScrollToActive(lineRef.current.line, true)
     }
   }, [line, active, handleScrollToActive])
 
