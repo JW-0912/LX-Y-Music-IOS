@@ -545,6 +545,8 @@ export interface ParallelRaceResult {
   type: LX.Quality
   apiSourceId: string
   apiSourceName: string
+  // 全腿失败且期间撞到 429 时置位，调用方据此走限流冷却而非换源
+  tooManyRequests?: boolean
 }
 
 export const raceUserApiMusicUrl = async(
@@ -571,6 +573,7 @@ export const raceUserApiMusicUrl = async(
   const raceLegs = new Map<string, { script: ParallelRaceScript, runtime: UserApiFallbackRuntime }>()
   const inFlightFetches = new Map<string, { request: Promise<any>, abort: () => void }>()
   let finished = false
+  let sawTooManyRequests = false
   let resolveRace: (result: ParallelRaceResult | null) => void = () => {}
   const racePromise = new Promise<ParallelRaceResult | null>((resolve) => { resolveRace = resolve })
 
@@ -588,13 +591,15 @@ export const raceUserApiMusicUrl = async(
         const { requestKey, url, options: reqOptions } = event.data ?? {}
         if (typeof url != 'string' || !url) return
         if (inFlightFetches.has(requestKey)) return
-        // 单请求超时封顶 8s（默认 13s）：一条腿卡死在单个请求上时更快失败，
-        // 让其他腿/回退更早接管；多候选并行时误杀慢接口腿的代价可接受。
-        const cappedOptions = { ...(reqOptions ?? {}), timeout: Math.min(reqOptions?.timeout ?? 8000, 8000) }
+       // 单请求超时封顶 13s（与原版 lx-music-mobile / request.js 默认值对齐）：
+       // 脚本一次取链常串行发 2-3 个请求，8s 封顶会误杀唯一能出链的慢腿，
+      // 导致抢链全失败掉串行换源。整场仍由 RACE_TIMEOUT_MS=25s 兜底。
+       const cappedOptions = { ...(reqOptions ?? {}), timeout: Math.min(reqOptions?.timeout ?? 13_000, 13_000) }
         const req = fetchData(url, cappedOptions)
         inFlightFetches.set(requestKey, req)
         req.request
           .then((response) => {
+            if (response?.statusCode == 429) sawTooManyRequests = true
             for (const { runtime } of runtimes) {
               runtime.sendAction('response', { requestKey, error: null, response })
             }
@@ -622,7 +627,7 @@ export const raceUserApiMusicUrl = async(
         if (!status || !result?.data?.url) {
           // 这条腿失败了：不吭声，等其它腿；全部腿都失败由这里收尾。
           raceLegs.delete(requestKey)
-          if (raceLegs.size === 0) finish(null)
+         if (raceLegs.size === 0) finish(sawTooManyRequests ? { url: '', type: params.type, apiSourceId: '', apiSourceName: '', tooManyRequests: true } : null)
           return
         }
         finish({
