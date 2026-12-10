@@ -990,14 +990,31 @@ export const handleGetOnlineMusicUrl = async({
       }, 8000)
       let raceResult
       try {
-        raceResult = await tryUserDefinedSourceToggle({
-          musicInfo,
+        // 单音源多平台并行（用户 2026-12-11 亲定试版）：只用当前插件，
+        // 同时向原平台与精准匹配到的其它平台取链，谁先回来用谁。
+        const currentPluginId = settingState.setting['common.apiSource']
+        const tryOne = async(info: LX.Music.MusicInfoOnline) => tryUserDefinedSourceToggle({
+          musicInfo: info,
           isRefresh,
           maxRetry,
-          // 抢赢不弹“尝试切换到其他来源...”：点歌即抢是正常取链，不是换源失败。
-          // 提示只在整轮失败、落到跨平台换源时弹（见 fallbackToOtherSource）。
           onToggleSource: () => {},
           quality: targetQuality,
+          onlyPluginId: currentPluginId,
+        })
+        raceResult = await new Promise((resolve, reject) => {
+          let settled = false
+          let pending = 1
+          const fail = (e: any) => { if (!settled && --pending <= 0) reject(e) }
+          const ok = (r: any) => { if (!settled) { settled = true; resolve(r) } }
+          void tryOne(musicInfo).then(ok, fail)
+          void getOtherSource(musicInfo).then((others: any[]) => {
+            if (settled) return
+            if (!others?.length) { fail(new Error('no other source')); return }
+            pending += others.length
+            others.forEach((info: any) => { void tryOne(info).then(ok, fail) })
+            fail(new Error('search done'))
+          }).catch(fail)
+          setTimeout(() => { if (!settled) reject(new Error(global.i18n.t('toggle_source_failed'))) }, 25000)
         })
       } finally {
         clearTimeout(hedgeTimer)
