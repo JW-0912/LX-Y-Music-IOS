@@ -714,10 +714,11 @@ export const tryUserDefinedSourceToggle = async({
   if (global.lx.isPlayedStop) throw new Error(global.i18n.t('toggle_source_failed'))
 
   const scripts: ParallelRaceScript[] = []
-  for (const source of candidates) {
+  // 候选脚本并行读取（原串行逐个读存储，脚本多时白等）
+  await Promise.all(candidates.map(async(source) => {
     try {
       const scriptText = await getUserApiScript(source.id)
-      if (!scriptText) continue
+      if (!scriptText) return
       const info = userApiState.list.find(api => api.id === source.id)
       scripts.push({
         id: source.id,
@@ -731,7 +732,7 @@ export const tryUserDefinedSourceToggle = async({
     } catch (err: any) {
       console.log(`[播放策略] [切换音源]   读音源 "${source.name}" 脚本失败: ${err?.message || err}`)
     }
-  }
+  }))
   if (!scripts.length) throw new Error(global.i18n.t('toggle_source_failed'))
 
   console.log(`[播放策略] [切换音源] 并行抢链: ${scripts.map(s => s.name).join(' / ')}，超时 ${RACE_TIMEOUT_MS / 1000} 秒`)
