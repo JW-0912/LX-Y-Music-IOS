@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import Lyric, { type Lines } from 'lrc-file-parser
+import Lyric, { type Lines } from 'lrc-file-parser'
 import { getPosition } from '@/plugins/player'
 import playerState from '@/store/player/state'
 import LxLyricPlayer, { type LxLyricWord } from '@/plugins/lxLyricPlayer'
