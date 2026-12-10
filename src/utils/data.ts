@@ -399,10 +399,17 @@ export const removeListMusics = async(ids: string[]): Promise<void> => {
   // delaySaveListScrollPosition(global.lx.listScrollPosition)
 }
 
+// 歌曲 URL 缓存带时间戳 + TTL：签名链会过期，旧实现存裸 URL 无过期，过期链
+// 被当有效缓存反复命中、直到播放失败才刷新（「缓存链接过期」的结构原因）。
+// 旧格式裸字符串年龄未知，一律视为过期重新取链。
+const MUSIC_URL_CACHE_TTL_MS = 12 * 60 * 60 * 1000
 export const getMusicUrl = async(musicInfo: LX.Music.MusicInfo, type: LX.Quality) =>
-  getData<string>(`${storageDataPrefix.musicUrl}${musicInfo.id}_${type}`).then((url) => url ?? '')
+  getData<string | { url: string, savedAt: number }>(`${storageDataPrefix.musicUrl}${musicInfo.id}_${type}`).then((cached) => {
+    if (!cached || typeof cached == 'string') return ''
+    return Date.now() - cached.savedAt < MUSIC_URL_CACHE_TTL_MS ? cached.url : ''
+  })
 export const saveMusicUrl = async(musicInfo: LX.Music.MusicInfo, type: LX.Quality, url: string) =>
-  saveData(`${storageDataPrefix.musicUrl}${musicInfo.id}_${type}`, url)
+  saveData(`${storageDataPrefix.musicUrl}${musicInfo.id}_${type}`, { url, savedAt: Date.now() })
 export const clearMusicUrl = async(keys?: string[]) => {
   if (!keys) keys = (await getAllKeys()).filter((key) => key.startsWith(storageDataPrefix.musicUrl))
   await removeDataMultiple(keys)
