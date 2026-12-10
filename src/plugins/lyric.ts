@@ -214,7 +214,9 @@ export const setLyric = (lyric: string, translation?: string, romalrc?: string, 
     // 清到 0 并通知 UI（playHooks(-1, '')），旧行高亮同步清掉，不会双高亮。
     // 随后 core 层 play() / 引擎 playing 事件会按新歌真实位置重锚。
     const isPlayingNow = playerState.isPlay || wasPlaying
-    try { anchorLyric(0, isPlayingNow) } catch {}
+    // 切歌锚 0 不立即亮行：引擎还没起播，先亮第一行再被真实位置拽回，
+    // 就是切歌开头来回亮一句。等 playing/探针按真实位置亮。
+    try { anchorLyric(0, isPlayingNow, true) } catch {}
     return
   }
   void getPosition()
@@ -337,7 +339,7 @@ export const getCurrentLyricLines = (): Array<{ time: number, text: string }> =>
  * 用于歌词就绪重锚（setLyric）、歌词页可见性恢复等「以引擎时间为准重新出发」的场景；
  * seek 落点的重锚走 app_event.play（core/lyric.play），不经过这里。
  */
-export const anchorLyric = (timeMs: number, isPlaying: boolean) => {
+export const anchorLyric = (timeMs: number, isPlaying: boolean, suppressImmediateLine = false) => {
   lrcTools.lrc!.play(timeMs)
   if (!isPlaying) lrcTools.lrc!.pause()
   lrcTools.isPlay = isPlaying
@@ -352,7 +354,7 @@ export const anchorLyric = (timeMs: number, isPlaying: boolean) => {
     const lines = lrcTools.currentLines
     if (lines.length) {
       const idx = dedupeSameTimestampLine(lines, findLineIndexByTime(lines, timeMs + getLyricOffsetMs()))
-      if (idx >= 0) lrcTools.onPlay(idx, lines[idx]?.text ?? '')
+      if (idx >= 0 && !suppressImmediateLine) lrcTools.onPlay(idx, lines[idx]?.text ?? '')
     }
   } catch {}
 }

@@ -218,26 +218,8 @@ export const findMusic = async(musicInfo) => {
           return item
         }
       }
-      // 优先级4：歌名完全相等（不考虑歌手专辑）
-      for (const item of source.list) {
-        if (item.name == null) continue
-        if (item.fMusicName == fMusicName) {
-          return item
-        }
-      }
-      // 优先级5：歌名包含（不考虑歌手专辑）
-      for (const item of source.list) {
-        if (item.name == null) continue
-        if (isIncludesName(item.fMusicName)) {
-          return item
-        }
-      }
-      // 优先级6：返回第一个结果作为近似值
-      const firstValidItem = source.list.find(item => item.name != null)
-      if (firstValidItem) {
-        console.log(`[在线匹配] [${source.source}] 使用第一个结果作为近似值`)
-        return firstValidItem
-      }
+      // 不再兜底到「歌名相等但歌手不对」或第一个结果：那会播成翻唱/他人版本
+      // （用户 2026-12-11 实测不是原唱）。宁可换源失败，也不播错人。
       return null
     })
     .filter((s) => s)
