@@ -165,7 +165,10 @@ export const findMusic = async(musicInfo) => {
     typeof str == 'string'
       ? str.replace(/\s|'|\.|,|，|&|"|、|\(|\)|（|）|`|~|-|<|>|\||\/|\]|\[|!|！/g, '')
       : String(str || '')
-  const fMusicName = filterStr(name).toLowerCase()
+  // Live 版允许（用户 2026-12-11 亲定）：同歌手演唱的 Live/现场版同名歌可认，
+  // 匹配时去掉 live/现场版标记再比歌名；歌手仍必须精准一致。
+  const stripLive = (str) => String(str || '').replace(/\(?live\)?|现场版?|演唱会版?/gi, '')
+  const fMusicName = filterStr(stripLive(name)).toLowerCase()
   const fSinger = filterStr(sortSingle(singer)).toLowerCase()
   const fAlbumName = filterStr(albumName).toLowerCase()
   const fInterval = getIntv(interval)
@@ -195,7 +198,7 @@ export const findMusic = async(musicInfo) => {
         item.name = trimStr(item.name)
         item.singer = trimStr(item.singer)
         item.fSinger = filterStr(sortSingle(item.singer).toLowerCase())
-        item.fMusicName = filterStr(String(item.name ?? '').toLowerCase())
+        item.fMusicName = filterStr(stripLive(String(item.name ?? '')).toLowerCase())
         item.fAlbumName = filterStr(String(item.albumName ?? '').toLowerCase())
         item.fInterval = getIntv(item.interval)
 
