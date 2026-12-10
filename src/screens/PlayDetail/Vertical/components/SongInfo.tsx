@@ -133,7 +133,7 @@ export default memo(({ componentId }: { componentId: string }) => {
       {albumName ? (
         <TouchableOpacity onPress={handleAlbumPress} disabled={musicInfo?.source !== 'wy' && musicInfo?.source !== 'tx' && musicInfo?.source !== 'kg'}>
           <Text numberOfLines={1} size={14} color={(theme as unknown as Record<string, string>)['c-font-secondary']}>
-            {albumName}
+            {`《${albumName}》`}
           </Text>
         </TouchableOpacity>
       ) : null}
