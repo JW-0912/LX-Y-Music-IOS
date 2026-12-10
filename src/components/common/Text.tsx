@@ -1,5 +1,5 @@
-import { memo, type ComponentProps } from 'react'
-import { Text, type TextProps as _TextProps, StyleSheet, Animated, type ColorValue, type TextStyle } from 'react-native'
+import { memo, type ComponentProps, type ReactNode } from 'react'
+import { Text, type TextProps as _TextProps, StyleSheet, Animated, type ColorValue, type StyleProp, type TextStyle } from 'react-native'
 import { useTextShadow, useTheme } from '@/store/theme/hook'
 import { setSpText } from '@/utils/pixelRatio'
 import { useAnimateColor } from '@/utils/hooks/useAnimateColor'
@@ -142,7 +142,7 @@ const AnimatedColorTextAnimated = ({ style, size = 15, opacity: _opacity, color:
 const StaticColorText = ({ style, size = 15, opacity, color: _color, children, ...props }: AnimatedColorTextProps) => {
   const theme = useTheme()
   const textShadow = useTextShadow()
-  style = StyleSheet.compose(textShadow ? {
+const textStyle: StyleProp<TextStyle> = StyleSheet.compose(textShadow ? {
     textShadowColor: theme['c-primary-dark-300-alpha-800'],
     textShadowOffset: { width: 0.2, height: 0.2 },
     textShadowRadius: 2,
@@ -155,7 +155,7 @@ const StaticColorText = ({ style, size = 15, opacity, color: _color, children, .
     opacity: opacity ?? 1,
   }, style as TextStyle)
 
-  return <Text style={style} {...props}>{children}</Text>
+return <Text style={textStyle} {...props}>{children as unknown as ReactNode}</Text>
 }
 
 export const AnimatedColorText = ({ duration, ...rest }: AnimatedColorTextProps) => {
