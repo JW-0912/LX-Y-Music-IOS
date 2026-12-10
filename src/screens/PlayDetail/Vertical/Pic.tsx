@@ -80,7 +80,8 @@ export default memo(({ componentId: _componentId, maxCoverHeight = 0 }: { compon
   // （竖屏封面页是「封面贴顶 + 信息块贴底」的 space-between 布局，
   //   放大到 150% 时必须留出信息块高度，否则信息块会被挤出容器压到控制条上）
   const size = useMemo(() => {
-    const scaled = baseSize * (coverSize / 100)
+    // 默认 100 = 原 110 大小（用户 2026-12-11 亲定，数值重写）
+    const scaled = baseSize * (coverSize / 100) * 1.1
     const limit = maxCoverHeight > 0 ? maxCoverHeight : Number.POSITIVE_INFINITY
     return Math.min(scaled, limit)
   }, [baseSize, coverSize, maxCoverHeight])
