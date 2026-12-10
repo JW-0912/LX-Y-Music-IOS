@@ -899,7 +899,7 @@ export const handleGetOnlineMusicUrl = async({
       userApiLog.info(`[在线播放] 搜索到 ${otherSource.length} 个其他音源`)
       if (otherSource.length > 0) {
         userApiLog.info('[在线播放] 搜索到的音源列表:')
-        otherSource.forEach((item, index) => {
+        otherSource.forEach((item: any, index: number) => {
           userApiLog.info(`[在线播放]   ${index + 1}. ${item.source} - "${item.name}" - "${item.singer}"`)
         })
         return getOnlineOtherSourceMusicUrl({
