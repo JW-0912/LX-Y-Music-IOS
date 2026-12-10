@@ -999,7 +999,6 @@ export const handleGetOnlineMusicUrl = async({
           maxRetry,
           onToggleSource: () => {},
           quality: targetQuality,
-          onlyPluginId: currentPluginId,
         })
         raceResult = await new Promise((resolve, reject) => {
           let settled = false
