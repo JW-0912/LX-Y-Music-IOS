@@ -152,7 +152,7 @@ const styles = createStyle({
     // marginBottom = 上面这块（歌名/歌手/专辑）整体上移，而三行歌词的位置不动。
     // 这与「改 PAGE_BOTTOM_PADDING」是两回事：那个会把歌词一起上移，见 NOTES-playdetail-and-list。
     // 小屏有更紧的 override（见下方 isSmallWindow 分支），不参与这次上移。
-    marginBottom: 18,
+    marginBottom: 30,
   },
   songNameRow: {
     flexDirection: 'row',
