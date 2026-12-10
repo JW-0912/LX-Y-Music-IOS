@@ -323,7 +323,7 @@ const debouncePlay = debounceBackgroundTimer((musicInfo: LX.Player.PlayMusic) =>
     if (musicInfo.id != playerState.playMusicInfo.musicInfo?.id) return
     setStatusText(global.i18n.t('lyric__load_error'))
   })
-}, 200)
+}, 50)
 
 // 处理音乐播放
 const handlePlay = async() => {
