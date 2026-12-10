@@ -93,7 +93,7 @@ export default memo(() => {
           </>
         : <>
             <Badge type="tertiary" bgColor={musicInfo ? SOURCE_COLOR[musicInfo.source] : undefined}>{abbr}</Badge>
-            {qualityBadge ? <Badge type={qualityBadge.type}>{qualityBadge.label}</Badge> : null}
+            {qualityBadge ? <Badge type={qualityBadge.type} bgColor={qualityBadge.type === 'sq' ? '#ffa900' : qualityBadge.type === 'hq' ? '#007aff' : '#b22222'}>{qualityBadge.label}</Badge> : null}
           </>}
     </View>
   )
