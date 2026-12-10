@@ -10,7 +10,7 @@ import {
   PanResponder,
 } from 'react-native'
 // import { useLayout } from '@/utils/hooks'
-import { type Line, useLrcPlay, useLrcSet, useLrcWordsMap, anchorLyric as lrcAnchorToTime, findLineIndexByTime } from '@/plugins/lyric'
+import { type Line, useLrcPlay, useLrcSet, useLrcWordsMap, anchorLyric as lrcAnchorToTime, findLineIndexByTime, LYRIC_OFFSET_MS } from '@/plugins/lyric'
 import type { LxLyricWord } from '@/plugins/lxLyricPlayer'
 import { getPosition } from '@/plugins/player'
 import { LyricScrollLayout } from '@/utils/lyricScroll'
@@ -386,16 +386,16 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
       // 不会把列表拽回旧位置。
       smoothOffsetRef.current = targetOffset
       lastWrittenOffsetRef.current = targetOffset
-      // 硬跳定位后取消进行中的切行滑动，否则下一帧会被滑动轨迹拉回旧位置；
+      // 硬跳定位后清掉弹簧速度，否则下一帧弹簧会带着旧速度把列表拽回旧位置；
       // 同时把“上一次滚动到的行”对齐，避免下一帧把这次硬跳当成切行再滑一次。
-      glideStartTsRef.current = -1
+      springVelRef.current = 0
       lastContinuousIndexRef.current = index
       pendingGlideToRef.current = null
     } else {
       // 非 force（行高测量回正等）：绝不再发原生 animated 滚动——它与连续滚动
       // 循环的逐帧写偏移是两个互不知情的驱动源，同帧把列表写到两个位置，
-      // 快速切行时表现为重影闪烁。改为把目标交给循环：下一帧起一段 glide
-      // 平滑滑过去，全程只有循环一个驱动源。
+      // 快速切行时表现为重影闪烁。改为把目标交给循环：弹簧逐帧追赶过去，
+      // 全程只有循环一个驱动源。
       pendingGlideToRef.current = targetOffset
     }
   }, [lyricLines, pagerHeight])
@@ -406,24 +406,22 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
   // 行高越大偏得越多——这正是两行及以上的长句最容易看出不居中的原因。
   // 同时不再做「句末提前滚到下一行」的预滚动：那会让整句末尾那段（最长约 0.7s）
   // 高亮行被持续拉离中心，与「高亮行必须居中」的要求冲突。
-  // 现在改为切行瞬间把目标切到新行，并用固定时长的 easeInOut 滑动滑到新行居中。
+  // 现在改为切行瞬间把目标切到新行，由弹簧驱动（见下方弹簧状态）滑到新行居中。
   const lastContinuousTimeRef = useRef(-1)
   const lastContinuousIndexRef = useRef(-1)
-  // 切行滑动：起点偏移 / 终点偏移 / 起始时间戳（< 0 表示当前不在滑动中）。
-  const glideFromRef = useRef(0)
-  const glideToRef = useRef(0)
-  const glideStartTsRef = useRef(-1)
+  // 弹簧滚动（AMLL 模型）：平滑偏移由一根弹簧驱动——带速度状态，切行只换目标
+  // 与弹簧参数，速度连续接管，不存在「重启一段定时动画」的顿挫；阻尼取
+  // √刚度 × 2.2（过阻尼 ζ≈1.1），单调贴近、无过冲，收尾自然变慢吸附。
+  // springVelRef = 当前速度（pt/s）；springK/C = 当前刚度/阻尼（切行时按行
+  // 间隔动态选，见 scrollToActiveContinuous）；质量恒定 0.9（AMLL posY 默认）。
+  const springVelRef = useRef(0)
+  const springKRef = useRef(90)
+  const springCRef = useRef(15)
+  const SPRING_MASS = 0.9
   // 外部回正请求（handleScrollToActive 非 force 路径）：只登记目标偏移，由连续
-  // 滚动循环在下一帧消费并起一段 glide。绝不由 handleScrollToActive 直接发
-  // 原生 animated 滚动——那会与循环的逐帧写偏移构成两个驱动源（见该函数注释）。
-  const pendingGlideToRef = useRef<number | null>(null)
-  // 切行滑动时长。原先切行后用「指数速率 12/s → 40/s」追：40/s 单帧就吃掉 47% 的距离，
-  // 观感是“顿一下再猛追”。改成固定时长的 easeInOut 滑动后，起步/收尾都平缓、中段略快，
-  // 每帧位移连续变化，整段看起来才是平滑地滑上去（行高越大越明显）。
-  const LINE_CHANGE_GLIDE_MS = 180
-  // 同一行内的平滑速率：只用来吸收行高测量带来的小幅修正（12/s ≈ 200ms 收敛 95%），
-  // 目标本身基本不动，不会产生可见位移。
-  const SMOOTH_RATE_NORMAL = 12
+  // 滚动循环在下一帧消费。绝不由 handleScrollToActive 直接发原生 animated
+  // 滚动——那会与循环的逐帧写偏移构成两个驱动源（见该函数注释）。
+  const pendingGlideToRef = useRef<number | null>(null) 
   const scrollToActiveContinuous = (ts: number) => {
     const t = audioClock.getTime() * 1000 // ms
     if (t === lastContinuousTimeRef.current) {
@@ -442,38 +440,40 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
     const continuousOffset = lyricScrollLayoutRef.current.getTargetOffsetPrecise(i, listHeight, lyricLines, 0.5, paddingV, 0, false)
     if (i !== lastContinuousIndexRef.current) {
       lastContinuousIndexRef.current = i
-      // 切行：以“列表当前实际位置”为起点、新行居中位置为终点，重新开始一段固定时长的滑动。
-      // 两句紧挨着时（上一段还没滑完就切行）也从当前位置接着滑，位移连续、不闪不跳。
-      glideFromRef.current = smoothOffsetRef.current
-      glideToRef.current = continuousOffset
-      glideStartTsRef.current = ts
-    }
-    // 外部回正请求（handleScrollToActive 非 force 路径）：以当前位置为起点滑向
-    // 请求目标。目标与循环自身的居中目标同源同值，滑动结束后由指数平滑收敛，
-    // 不会互相打架。请求只消费一次。
-    if (pendingGlideToRef.current != null) {
-      const pendingTarget = pendingGlideToRef.current
-      pendingGlideToRef.current = null
-      if (Math.abs(pendingTarget - smoothOffsetRef.current) >= 0.5) {
-        glideFromRef.current = smoothOffsetRef.current
-        glideToRef.current = pendingTarget
-        glideStartTsRef.current = ts
+      // 切行：按 AMLL 的动态刚度选参——行间隔（本行与上一行起始时间差）越短
+      // 弹簧越硬：间隔钳到 [100, 800]ms，刚度 170~220，阻尼 = √刚度 × 2.2；
+      // 首行/无上一行时用慢速参数 90/15。速度不重置，弹簧带着现有速度转向新目标。
+      if (i > 0 && lyricLines[i] && lyricLines[i - 1]) {
+        const interval = Math.min(Math.max(lyricLines[i].time - lyricLines[i - 1].time, 100), 800)
+        const ratio = Math.pow(1 - (interval - 100) / 700, 0.2)
+        springKRef.current = 170 + ratio * 50
+        springCRef.current = Math.sqrt(springKRef.current) * 2.2
+      } else {
+        springKRef.current = 90
+        springCRef.current = 15
       }
     }
+    // 外部回正请求：其目标与本循环每帧现算的居中偏移同源同值，行高重测后现算
+    // 目标自动更新、弹簧逐帧追赶，回正已天然包含，消费后丢弃即可。
+    if (pendingGlideToRef.current != null) pendingGlideToRef.current = null
     const dt = lastFrameTsRef.current > 0 ? Math.min(Math.max((ts - lastFrameTsRef.current) / 1000, 0.001), 0.05) : 0.016
     lastFrameTsRef.current = ts
-    const glideElapsed = ts - glideStartTsRef.current
-    if (glideStartTsRef.current >= 0 && glideElapsed < LINE_CHANGE_GLIDE_MS) {
-      // 切行滑动中：easeInOutQuad。终点取切行当帧记录的新行偏移；若这期间行高测量修正了目标，
-      // 滑动结束后由下面的指数平滑继续收敛（小幅位移，无感），不会硬跳。
-      const p = glideElapsed / LINE_CHANGE_GLIDE_MS
-      const eased = p < 0.5 ? 2 * p * p : 1 - (((-2 * p) + 2) * ((-2 * p) + 2)) / 2
-      smoothOffsetRef.current = glideFromRef.current + (glideToRef.current - glideFromRef.current) * eased
-    } else {
-      glideStartTsRef.current = -1
-      const delta = continuousOffset - smoothOffsetRef.current
-      if (Math.abs(delta) < 0.5) smoothOffsetRef.current = continuousOffset
-      else smoothOffsetRef.current += delta * (1 - Math.exp(-dt * SMOOTH_RATE_NORMAL))
+    // 弹簧积分（半隐式欧拉，子步 ≤ 4ms 保稳定）：目标 = 当前行居中偏移。
+    // 行高测量修正目标时弹簧同样平滑吸收，不再有定时滑动轨迹与指数收敛两套机制。
+    {
+      let remain = dt
+      while (remain > 0) {
+        const h = Math.min(remain, 0.004)
+        const acc = (springKRef.current * (continuousOffset - smoothOffsetRef.current) - springCRef.current * springVelRef.current) / SPRING_MASS
+        springVelRef.current += acc * h
+        smoothOffsetRef.current += springVelRef.current * h
+        remain -= h
+      }
+      // 到位吸附：距目标 < 0.5pt 且速度足够小时直接落定并清速度，避免末端蠕动。
+      if (Math.abs(continuousOffset - smoothOffsetRef.current) < 0.5 && Math.abs(springVelRef.current) < 5) {
+        smoothOffsetRef.current = continuousOffset
+        springVelRef.current = 0
+      }
     }
     if (Math.abs(smoothOffsetRef.current - lastWrittenOffsetRef.current) < 0.5) return
     try {
@@ -625,7 +625,7 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
     smoothOffsetRef.current = 0
     lastWrittenOffsetRef.current = -1
     lastFrameTsRef.current = 0
-    glideStartTsRef.current = -1
+    springVelRef.current = 0
     lastContinuousIndexRef.current = -1
     if (!lyricLines.length) {
       pendingInitialScrollRef.current = false
@@ -697,8 +697,8 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
           smoothOffsetRef.current = scrollYRef.current
           lastWrittenOffsetRef.current = scrollYRef.current
           lastFrameTsRef.current = ts
-          // 恢复首帧不承接暂停前的切行滑动
-          glideStartTsRef.current = -1
+          // 恢复首帧不承接暂停前的弹簧速度
+          springVelRef.current = 0
           lastContinuousIndexRef.current = -1
         }
         scrollToActiveContinuous(ts)
@@ -722,7 +722,7 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
     const cachedPosition = playerState.progress.nowPlayTime
     let immediateLine = lineRef.current.line
     if (Number.isFinite(cachedPosition) && cachedPosition >= 0) {
-      immediateLine = getLineIndexForTime(cachedPosition * 1000)
+      immediateLine = getLineIndexForTime(cachedPosition * 1000 + LYRIC_OFFSET_MS)
       if (immediateLine >= 0) {
         lineRef.current.prevLine = lineRef.current.line
         lineRef.current.line = immediateLine
@@ -795,8 +795,11 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
       // 触摸跟随：点歌词行立即把歌词锚到该行（预览），逐字时钟也对到该行时间，
       // 不用等 seek 落地；seek 落地后引擎位置接管（syncFromEngine 重锚）。
       // 旧行高亮由 anchorLyric 的立即 onPlay 同步清掉，点/拖后只亮一行。
+      // 逐字时钟锚点要减补偿量（与 playProgress 的 LYRIC_CLOCK_COMPENSATION_MS
+      // 同值）：audioClock 是补偿基准，直接塞原始行时间会让逐字高亮瞬跳快
+      // 1000ms、再被随后的重锚拽回。
       try { lrcAnchorToTime(line.time, playerState.isPlay) } catch {}
-      try { audioClock.setAnchor(line.time, settingState.setting['player.playbackRate'], playerState.isPlay) } catch {}
+      try { audioClock.setAnchor(line.time - 1000, settingState.setting['player.playbackRate'], playerState.isPlay) } catch {}
       global.app_event.setProgress(line.time / 1000)
     }
     // 用户点击歌词行属于主动跳转：强制让歌词列表立即、无动画地定位到被点行，
