@@ -30,13 +30,15 @@ import {
   updateScrobbleTotalTime,
 } from '@/core/player/scrobble'
 
-// 逐字歌词时钟（audioClock）锚定补偿（ms）：2026-12-10 AE 真机实测，引擎回报
-// 位置领先喇叭实际出声约 1 秒，audioClock 若按引擎原值锚定，逐字高亮整体早亮。
-// 凡把引擎位置锚进 audioClock 的地方都减去此值；进度条/store 与 seek 守卫、
-// 回拉判断仍用引擎原值（它们以引擎坐标为准，不受影响）。行级 ticker 的同类
-// 补偿在 plugins/lyric 的 LYRIC_OFFSET_MS（现定 -600，见该文件的取值沿革），
-// 两处需同改。
-const LYRIC_CLOCK_COMPENSATION_MS = 1000
+// 逐字歌词时钟（audioClock）锚定补偿（ms）：凡把引擎位置锚进 audioClock 的
+// 地方都减去此值；进度条/store 与 seek 守卫、回拉判断仍用引擎原值（它们以
+// 引擎坐标为准，不受影响）。
+// 取值必须与行级 ticker 的 LYRIC_OFFSET_MS 同步：补偿量 = 100 - LYRIC_OFFSET_MS
+// （100 是原刻意提前量）。2026-12-10 教训：行级偏移从 -900 一路校准到 -150，
+// 此值却一直停在 1000 没跟，逐字扫亮比行翻转晚约 1 秒（录屏逐帧实测：换行
+// 后整行熄灭约 1.0~1.1 秒才开始扫亮），用户体感「人声出来三四个字歌词才亮」。
+// 现 LYRIC_OFFSET_MS=-150，故补偿定 250。以后改行级偏移必须同改此处。
+const LYRIC_CLOCK_COMPENSATION_MS = 250
 
 // 对齐上游 usePlaybackPersistence 的保存语义：始终持久化播放位置，
 // time 按开关取值——「记住播放进度」开启存真实进度，关闭存 0（下次从头播）。
