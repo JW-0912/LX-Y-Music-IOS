@@ -141,6 +141,11 @@ export default () => {
       // → 进度条/时间标签/歌词监听器）——否则进度条先跳回旧位置、窗口结束后再
       // 跳回落点，表现为快进/快退后进度条抽帧。只拦截 UI 发布；歌词时钟不干涉，
       // 继续跟随正在出声的旧音频（对齐上游：seek 不碰歌词，等引擎出声才重锚）。
+      // 落地门（见 seekLandingTarget 注释）：seek 后 10s 内偏离落点 ≥1.5s 的采样
+      // 不许发布——2s 窗口关掉后远旧位置就是从这里漏进去和目标值横跳的。
+      // 慢 tick 读到接近值也不解除落地门，确认权只归 syncFromEngine。
+      if (seekLandingBlocks(id, position)) return
+
       if (seekTargetPosition != null && Date.now() < seekHoldUntil) {
         if (Math.abs(position - seekTargetPosition) >= 1.5) return
         seekTargetPosition = null
@@ -319,6 +324,18 @@ export default () => {
       const engineState = await getPlaybackEngineState()
       if (!playerState.isPlay || playerState.musicInfo.id != musicId) return
       if (genAtCall != seekGen) return
+      // 落地门远位置拦截（见 seekLandingTarget 注释）：偏离落点 ≥1.5s 的快照不许
+      // 走到下面清窗口/发布；沿用同一条有界重试链（200ms × 6）等落地。
+      if (seekLandingBlocks(musicId, stamped.position)) {
+        if (attempt < 6) {
+          clearSyncRetry()
+          syncRetryTimer = BackgroundTimer.setTimeout(() => {
+            syncRetryTimer = null
+            syncFromEngine(musicId, genAtCall, attempt + 1)
+          }, 200)
+        }
+        return
+      }
       // 起播/换歌从 0 启动时缓冲期守卫：AVPlayer 刚切入 playing 但尚未开始吐音频帧（position 仍 <= 0.01），
       // 此时不可立即宣布 engineConfirmedPlaying，否则 4Hz 快路径会开始外推导致 2s 倒退。
       // 200ms 重试等待音频真实出声（有界重试，耗尽兜底）。
@@ -362,6 +379,9 @@ export default () => {
       if (stamped.position <= 0.5 && playerState.progress.nowPlayTime > 2 && (seekTargetPosition == null || seekTargetPosition > 0.5)) return
       seekTargetPosition = null
       seekHoldUntil = 0
+      // 落地确认（唯一解除点）：能走到这里说明引擎状态为 playing 且快照未被上方
+      // 落地门拦下（偏离落点 <1.5s，或落地门已超时自清），就此解除落地门。
+      if (seekLandingTarget != null && seekLandingMusicId == musicId) clearSeekLanding()
       engineConfirmedPlaying = true
       isBufferingHold = false
       audioClock.setAnchor(stamped.position * 1000 - LYRIC_CLOCK_COMPENSATION_MS, settingState.setting['player.playbackRate'], true)
@@ -441,6 +461,7 @@ export default () => {
                 setNowPlayTime(targetPosition)
                 seekTargetPosition = targetPosition
                 seekHoldUntil = Date.now() + 2000
+                armSeekLanding(targetPosition, musicId)
                 syncFromEngine(musicId)
                 scheduleFastResync(musicId)
               }
@@ -516,9 +537,44 @@ export default () => {
   // 窗口超时自愈（2s），引擎在落点附近恢复播放时提前结束窗口（见 getCurrentTime
   // 与 syncFromEngine）。seekGen 代际计数：在途的位置快照/状态查询返回后，若期间
   // 用户又发起了新 seek，旧快照直接丢弃，防旧落点覆盖新窗口。
-  let seekTargetPosition: number | null = null
+    let seekTargetPosition: number | null = null
   let seekHoldUntil = 0
   let seekGen = 0
+  // —— seek 落地门（2026-12-10）——
+  // 2s 窗口会被快路径的接近采样提前关掉、或自然过期；关窗后回退守卫只拦 <2s 的
+  // 小回退，seek 前的远旧位置（差值 ≥2s）反而被放行发布，与目标值逐帧横跳
+  // （真机录屏实测 174↔28 反复横跳 0.5~2s）。落地门独立于 2s 窗口：seek 发起后
+  // 10s 内（与缓冲看门狗的 seek 意图宽限同尺度，FLAC seek 缓冲 5~8s 常见），
+  // 偏离落点目标 ≥1.5s 的引擎采样一律不许发布到进度条；只有 syncFromEngine 在
+  // playing 状态读到偏离 <1.5s 的快照才算「落地确认」并解除；超时自动解除自愈。
+  // 落地门只拦引擎采样的发布，不拦 setProgress/回拉等意图发布，也不拦时钟与
+  // 歌词重锚（syncFromEngine 内部仍照常执行）。
+  let seekLandingTarget: number | null = null
+  let seekLandingDeadline = 0
+  let seekLandingMusicId: string | null = null
+  let seekLandingSyncGen = -1
+  const clearSeekLanding = () => {
+    seekLandingTarget = null
+    seekLandingDeadline = 0
+    seekLandingMusicId = null
+    seekLandingSyncGen = -1
+  }
+  const armSeekLanding = (target: number, musicId: string) => {
+    seekLandingTarget = target
+    seekLandingDeadline = Date.now() + 10000
+    seekLandingMusicId = musicId
+    seekLandingSyncGen = -1
+  }
+  // 落地门是否正拦着这首歌的这个采样：目标在、歌曲对、未超时且偏离 ≥1.5s。
+  // 超时/异歌时顺手清掉落地状态并放行（恢复现有守卫自愈）。
+  const seekLandingBlocks = (musicId: string | null, position: number): boolean => {
+    if (seekLandingTarget == null) return false
+    if (seekLandingMusicId != musicId || Date.now() > seekLandingDeadline) {
+      clearSeekLanding()
+      return false
+    }
+    return Math.abs(position - seekLandingTarget) >= 1.5
+  }
 
   // —— 缓冲看门狗 + 出声回拉（完整移植上游 usePlayProgress 的 restorePlayTime/mediaBuffer）——
   // 上游行为（桌面版 usePlayProgress.ts）：
@@ -647,13 +703,15 @@ export default () => {
     seekTargetPosition = time
     seekHoldUntil = Date.now() + 2000
     seekGen++
+    armSeekLanding(time, musicId)
 
     void setCurrentTime(time).then((targetPosition) => {
-      if (!playerState.musicInfo.id) return
+      if (!playerState.musicInfo.id || playerState.musicInfo.id != musicId) return
       if (targetPosition > 0) {
         setNowPlayTime(targetPosition)
         seekTargetPosition = targetPosition
         seekHoldUntil = Date.now() + 2000
+        armSeekLanding(targetPosition, musicId)
         // 硬保证对齐（≈上游 seeked）：setCurrentTime 内部的稳定化轮询在【引擎位置
         // 到达落点】之后才 resolve——此刻立即尝试重锚，等价于上游「seeked → playing
         // → lrc.play」里 playing 的即时性，不再等 300ms 快路径/1s 慢校准。
@@ -703,6 +761,7 @@ export default () => {
     seekTargetPosition = null
     seekHoldUntil = 0
     seekGen++
+    clearSeekLanding()
     clearSyncRetry()
     clearBufferTimeout()
     restorePlayTime = null
@@ -748,6 +807,7 @@ export default () => {
     seekTargetPosition = time
     seekHoldUntil = Date.now() + 2000
     seekGen++
+    armSeekLanding(time, musicId)
     audioClock.setAnchor(time * 1000 - LYRIC_CLOCK_COMPENSATION_MS, settingState.setting['player.playbackRate'], playerState.isPlay)
   }
 
@@ -862,6 +922,14 @@ export default () => {
     if (!engineConfirmedPlaying || isBufferingHold) return
     if (isDraggingNow()) return
     if (!playerState.isPlay || !playerState.musicInfo.id) return
+    // 落地门（见 seekLandingTarget 注释）：未确认落地前，偏离落点 ≥1.5s 的原生
+    // 位置事件不许发布；接近落点的事件照常走下面的清窗/发布，但不清落地门，
+    // 只按 seek 代际触发一次 syncFromEngine 去做权威确认。
+    if (seekLandingBlocks(playerState.musicInfo.id, position)) return
+    if (seekLandingTarget != null && seekLandingSyncGen != seekGen) {
+      seekLandingSyncGen = seekGen
+      syncFromEngine(playerState.musicInfo.id)
+    }
     if (seekTargetPosition != null) {
       if (Date.now() < seekHoldUntil) {
         // 硬保证对齐（≈上游 playing，4Hz 粒度）：位置事件已看到引擎到达落点——
