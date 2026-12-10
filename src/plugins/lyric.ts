@@ -382,6 +382,11 @@ export const verifyLyricLineSync = (engineTimeMs: number): boolean => {
   const actual = lrcTools.currentLineData.line
   if (expected === actual) return false
   if (expected === 0 && actual < 0) return false
+  // 边界迟滞：ticker 已亮新行、探针按引擎时间算还差一点没到界（400ms 内）时
+  // 不把行拽回旧行。引擎采样与 ticker 时钟在换行边界附近来回跨界，会造成
+  // 「新行→旧行→新行」翻跳（真机录屏 4.43/4.47/4.53s 三连跳实证）。
+  if (expected === actual - 1 && lines[actual] &&
+    lines[actual].time - (engineTimeMs + getLyricOffsetMs()) < 400) return false
   // 引擎在出声（调用方守卫），重锚并让 ticker 从引擎真实位置继续推进
   anchorLyric(engineTimeMs, true)
   return true
