@@ -301,7 +301,7 @@ export default () => {
       // 同时把“上一次滚动到的行”对齐，避免下一帧把这次硬跳当成切行再滑一次。
       glideStartTsRef.current = -1
       lastContinuousIndexRef.current = index
-            lastScrolledLineRef.current = index
+      lastScrolledLineRef.current = index
       pendingGlideToRef.current = null
     } else {
       // 非 force 只在「换了行」或「离目标超过 15% 视高」时才滚动。
