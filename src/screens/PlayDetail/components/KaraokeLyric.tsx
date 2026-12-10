@@ -47,11 +47,20 @@ const KaraokeLyric = memo(({
     // 不可见：停掉 rAF 但**保留**当前进度，返回时首帧立即回到正确高亮，不会闪回未播放态。
     if (!canTick) return
     let raf = 0
+    let lastT = -1
     const tick = () => {
       // audioClock 返回秒，歌词时间为毫秒
       const t = audioClock.getTime() * 1000
-      const s = getWordState(words, t - lineTime)
+      let s = getWordState(words, t - lineTime)
       const prev = stateRef.current
+      // 单调守卫：同一行内扫亮只进不退。引擎位置采样/锚点重校会让外推时钟
+      // 小幅回跳，逐字进度跟着缩回去再亮回来，就是用户看到的「亮一下又缩
+      // 回去又亮起来」。真 seek（时钟回跳 >500ms）才放行回退。
+      if (lastT >= 0 && t >= lastT - 500 &&
+        (s.index < prev.index || (s.index === prev.index && s.progress < prev.progress))) {
+        s = prev
+      }
+      lastT = t
       // 量化到 2% 步长 + 跨字才更新，过滤掉无视觉差异的逐帧重渲染，降低 Bridge 开销。
       if (prev.index !== s.index || Math.abs(prev.progress - s.progress) >= 0.02) {
         stateRef.current = s
