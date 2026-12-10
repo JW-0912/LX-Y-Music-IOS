@@ -87,12 +87,12 @@ export default memo(() => {
     <View style={styles.row}>
       {fetchSourceText
         ? <>
-            <Badge type="secondary">{fetchSourceText.split(' · ').slice(1, -1).join(' · ')}</Badge>
-            <Badge type="tertiary" color={musicInfo ? SOURCE_COLOR[musicInfo.source] : undefined}>{abbr}</Badge>
-            <Badge type="sq">{fetchSourceText.split(' · ').pop()}</Badge>
+            <Badge type="secondary" bgColor="#b22222">{fetchSourceText.split(' · ').slice(1, -1).join(' · ')}</Badge>
+            <Badge type="tertiary" bgColor={musicInfo ? SOURCE_COLOR[musicInfo.source] : undefined}>{abbr}</Badge>
+            <Badge type="sq" bgColor="#ffa900">{fetchSourceText.split(' · ').pop()}</Badge>
           </>
         : <>
-            <Badge type="tertiary" color={musicInfo ? SOURCE_COLOR[musicInfo.source] : undefined}>{abbr}</Badge>
+            <Badge type="tertiary" bgColor={musicInfo ? SOURCE_COLOR[musicInfo.source] : undefined}>{abbr}</Badge>
             {qualityBadge ? <Badge type={qualityBadge.type}>{qualityBadge.label}</Badge> : null}
           </>}
     </View>
