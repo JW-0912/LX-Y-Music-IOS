@@ -232,7 +232,6 @@ const VerticalNew = memo(({ componentId }: { componentId: string }) => {
             Player 本身是 memo + 稳定 props，pageIndex 变化不会引起其重渲染；
             保留挂载避免切页卸载/重挂导致的掉帧。 */}
         <View>
-          <FetchSourceBar />
           <Player componentId={componentId} />
         </View>
       </View>

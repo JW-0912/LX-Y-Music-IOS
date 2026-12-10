@@ -1,5 +1,5 @@
 import { memo, useMemo } from 'react'
-import { View } from 'react-native'
+import { View, Text } from 'react-native'
 
 import PlayInfo from './components/PlayInfo'
 import ControlBtn from './components/ControlBtn'
@@ -8,6 +8,17 @@ import { createStyle } from '@/utils/tools'
 import { NAV_SHEAR_NATIVE_IDS } from '@/config/constant'
 import { useWindowSize } from '@/utils/hooks'
 import { scaleSizeW } from '@/utils/pixelRatio'
+import { useFetchSourceText } from '@/store/player/hook'
+
+const FetchSourceBar = memo(() => {
+  const text = useFetchSourceText()
+  if (!text) return null
+  return (
+    <View style={{ alignItems: 'center', paddingVertical: 2 }}>
+      <Text style={{ fontSize: 11, color: '#999' }}>{text}</Text>
+    </View>
+  )
+})
 
 const PlayerNew = memo(({ componentId }: { componentId: string }) => {
   const { height: winHeight } = useWindowSize()
@@ -24,6 +35,7 @@ const PlayerNew = memo(({ componentId }: { componentId: string }) => {
     >
       <FeatureBtns componentId={componentId} />
       <PlayInfo />
+      <FetchSourceBar />
       <ControlBtn />
     </View>
   )
