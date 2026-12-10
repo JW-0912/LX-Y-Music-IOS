@@ -8,9 +8,10 @@ import {
   type NativeSyntheticEvent,
   TouchableOpacity,
   PanResponder,
+  PixelRatio,
 } from 'react-native'
 // import { useLayout } from '@/utils/hooks'
-import { type Line, useLrcPlay, useLrcSet, useLrcWordsMap, anchorLyric as lrcAnchorToTime, findLineIndexByTime, LYRIC_OFFSET_MS } from '@/plugins/lyric'
+import { type Line, useLrcPlay, useLrcSet, useLrcWordsMap, anchorLyric as lrcAnchorToTime, findLineIndexByTime, getLyricOffsetMs } from '@/plugins/lyric'
 import type { LxLyricWord } from '@/plugins/lxLyricPlayer'
 import { getPosition } from '@/plugins/player'
 import { LyricScrollLayout } from '@/utils/lyricScroll'
@@ -411,7 +412,7 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
   const lastContinuousIndexRef = useRef(-1)
   // 弹簧滚动（AMLL 模型）：平滑偏移由一根弹簧驱动——带速度状态，切行只换目标
   // 与弹簧参数，速度连续接管，不存在「重启一段定时动画」的顿挫；阻尼取
-  // √刚度 × 2.2（过阻尼 ζ≈1.1），单调贴近、无过冲，收尾自然变慢吸附。
+  // √刚度 × 2.6（过阻尼 ζ≈1.3），单调贴近、无过冲，收尾自然变慢吸附。
   // springVelRef = 当前速度（pt/s）；springK/C = 当前刚度/阻尼（切行时按行
   // 间隔动态选，见 scrollToActiveContinuous）；质量恒定 0.9（AMLL posY 默认）。
   const springVelRef = useRef(0)
@@ -441,13 +442,13 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
     if (i !== lastContinuousIndexRef.current) {
       lastContinuousIndexRef.current = i
       // 切行：按 AMLL 的动态刚度选参——行间隔（本行与上一行起始时间差）越短
-      // 弹簧越硬：间隔钳到 [100, 800]ms，刚度 170~220，阻尼 = √刚度 × 2.2；
+      // 弹簧越硬：间隔钳到 [100, 800]ms，刚度 80~130，阻尼 = √刚度 × 2.6；
       // 首行/无上一行时用慢速参数 90/15。速度不重置，弹簧带着现有速度转向新目标。
       if (i > 0 && lyricLines[i] && lyricLines[i - 1]) {
         const interval = Math.min(Math.max(lyricLines[i].time - lyricLines[i - 1].time, 100), 800)
         const ratio = Math.pow(1 - (interval - 100) / 700, 0.2)
-        springKRef.current = 170 + ratio * 50
-        springCRef.current = Math.sqrt(springKRef.current) * 2.2
+        springKRef.current = 80 + ratio * 50
+        springCRef.current = Math.sqrt(springKRef.current) * 2.6
       } else {
         springKRef.current = 90
         springCRef.current = 15
@@ -475,9 +476,9 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
         springVelRef.current = 0
       }
     }
-    if (Math.abs(smoothOffsetRef.current - lastWrittenOffsetRef.current) < 0.5) return
+    if (Math.abs(smoothOffsetRef.current - lastWrittenOffsetRef.current) < 0.1) return
     try {
-      flatListRef.current.scrollToOffset({ offset: smoothOffsetRef.current, animated: false })
+      flatListRef.current.scrollToOffset({ offset: PixelRatio.roundToNearestPixel(smoothOffsetRef.current), animated: false })
       lastWrittenOffsetRef.current = smoothOffsetRef.current
     } catch { }
   }
@@ -727,7 +728,7 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
     const cachedPosition = playerState.progress.nowPlayTime
     let immediateLine = lineRef.current.line
     if (Number.isFinite(cachedPosition) && cachedPosition >= 0) {
-      immediateLine = getLineIndexForTime(cachedPosition * 1000 + LYRIC_OFFSET_MS)
+      immediateLine = getLineIndexForTime(cachedPosition * 1000 + getLyricOffsetMs())
       if (immediateLine >= 0) {
         lineRef.current.prevLine = lineRef.current.line
         lineRef.current.line = immediateLine
@@ -804,7 +805,7 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
       // 同值 = 100 - LYRIC_OFFSET_MS）：audioClock 是补偿基准，直接塞原始行
       // 时间会让逐字高亮瞬跳快一个补偿量、再被随后的重锚拽回。
       try { lrcAnchorToTime(line.time, playerState.isPlay) } catch {}
-      try { audioClock.setAnchor(line.time - (100 - LYRIC_OFFSET_MS), settingState.setting['player.playbackRate'], playerState.isPlay) } catch {}
+      try { audioClock.setAnchor(line.time - (100 - getLyricOffsetMs()), settingState.setting['player.playbackRate'], playerState.isPlay) } catch {}
       global.app_event.setProgress(line.time / 1000)
     }
     // 用户点击歌词行属于主动跳转：强制让歌词列表立即、无动画地定位到被点行，
@@ -819,6 +820,7 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
     return <LrcLine line={item} lineNum={index} activeLine={line} onLayout={handleLineLayout} onPress={handleLinePress} isSmallWindow={isSmallWindow} wordsByIndex={wordsByIndex} />
   }, [line, handleLineLayout, handleLinePress, isSmallWindow, wordsByIndex])
   const getkey = KEY_EXTRACTOR
+  const extraData = useMemo(() => [line, wordsByIndex], [line, wordsByIndex])
 
   const handlePageLayout = useCallback(({ nativeEvent }: LayoutChangeEvent) => {
     const h = Math.round(nativeEvent.layout.height)
@@ -884,7 +886,7 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
         // 不向 FlatList 注册 getItemLayout：改用动态测量，避免“虚拟行 + 变高行 + 估算高度”
         // 在滚动时造成的歌词行定位错乱 / 空白缺失（即用户反馈的“滑动时歌词不全载”）。
         // 滚动目标偏移由 LyricScrollLayout 的缓存累计行高计算（O(1)）。
-        extraData={[line, wordsByIndex]}
+        extraData={extraData}
         // 禁用 removeClippedSubviews：iOS FlatList 在动态行高下回收屏幕外行后，
         // 配合 getItemLayout 估算高度常导致歌词行重绘失败 / 出现空白缺失。
         removeClippedSubviews={false}
