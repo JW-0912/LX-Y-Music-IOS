@@ -158,7 +158,7 @@ const styles = createStyle({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 6,
+    marginBottom: 10,
   },
   songNameTouch: {
     flex: 1,
@@ -170,7 +170,7 @@ const styles = createStyle({
     paddingHorizontal: 5,
   },
   artistWrapper: {
-    marginBottom: 6,
+    marginBottom: 10,
   },
   artistRow: {
     flexDirection: 'row',
