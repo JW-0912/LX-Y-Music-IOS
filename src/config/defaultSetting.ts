@@ -137,7 +137,8 @@ const defaultSetting: LX.AppSetting = {
   'playDetail.style.coverSize': 100,
   'playDetail.style.coverShape': 'circle',
   'playDetail.vertical.style.lrcFontSize': 200,
-  'playDetail.horizontal.style.lrcFontSize': 220,
+'playDetail.horizontal.style.lrcFontSize': 220,
+  'player.lyricOffset': 0,
   'playDetail.isShowLyricProgressSetting': true,
 
   'search.isShowHotSearch': false,
