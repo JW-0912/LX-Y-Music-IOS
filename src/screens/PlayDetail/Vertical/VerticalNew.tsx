@@ -275,6 +275,7 @@ const styles = createStyle({
   },
   miniLyricContainerNew: {
     paddingHorizontal: 10,
+    marginTop: 8,
   },
   miniLyricAlignLeft: {
     alignItems: 'flex-start',
