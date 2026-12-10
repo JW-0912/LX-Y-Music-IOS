@@ -160,8 +160,7 @@ export default () => {
       setNowPlayTime(position)
 
       // 先检查引擎状态：buffering 期间音频没有真正渲染，getPosition() 返回的是
-      
-      / seek 目标而非实际播放位置。此时冻结 audioClock（scrollToActiveContinuous
+      // seek 目标而非实际播放位置。此时冻结 audioClock（scrollToActiveContinuous
       // 与逐字插值不会外推超前）；行级歌词由 app_event.pause（controller 对
       // buffering 状态发出，≈上游 waiting→pause）冻结。恢复出声后由引擎 playing
       // 事件（syncFromEngine）用带戳绝对位置统一重锚。
