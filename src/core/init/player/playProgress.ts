@@ -146,8 +146,10 @@ export default () => {
       // 慢 tick 读到接近值也不解除落地门，确认权只归 syncFromEngine。
       if (seekLandingBlocks(id, position)) return
 
-      if (seekTargetPosition != null && Date.now() < seekHoldUntil) {
-        if (Math.abs(position - seekTargetPosition) >= 1.5) return
+      if (seekTargetPosition != null) {
+        if (Date.now() < seekHoldUntil && Math.abs(position - seekTargetPosition) >= 1.5) return
+        // 窗口过期必须清掉残留目标：残留非空会让下方回退守卫失效，长缓冲
+        // （>2s）时守卫等于不存在，滞后采样直发进度条（缩动主漏口）。
         seekTargetPosition = null
         seekHoldUntil = 0
       }
@@ -160,20 +162,20 @@ export default () => {
       // 与快路径同一道回退守卫：非 seek 窗口期位置只应单调前进；引擎带戳位置在
       // seek 落地瞬间可滞后落点 0.3~1.5s（sourceTime 语义），直发会让进度条先缩
       // 一截、下一 tick 再跳回。< 2s 的向后值一律丢弃，等下一拍的真实位置。
-      if (seekTargetPosition == null && position < playerState.progress.nowPlayTime && (playerState.progress.nowPlayTime - position) < 2) return
+      if (position < playerState.progress.nowPlayTime && (playerState.progress.nowPlayTime - position) < 2) return
 
-      setNowPlayTime(position)
-
-      // 先检查引擎状态：buffering 期间音频没有真正渲染，getPosition() 返回的是
-      // seek 目标而非实际播放位置。此时冻结 audioClock（scrollToActiveContinuous
-      // 与逐字插值不会外推超前）；行级歌词由 app_event.pause（controller 对
-      // buffering 状态发出，≈上游 waiting→pause）冻结。恢复出声后由引擎 playing
-      // 事件（syncFromEngine）用带戳绝对位置统一重锚。
+      // 先检查引擎状态再发布：buffering 期间音频没有真正渲染，getPosition()
+      // 返回的是 seek 目标而非实际播放位置，缓冲期采样一律不发布到进度条
+      // （与快路径同一规则）；此时冻结 audioClock（scrollToActiveContinuous
+      // 与逐字插值不会外推超前），行级歌词由 app_event.pause（controller 对
+      // buffering 状态发出，≈上游 waiting→pause）冻结。恢复出声后由引擎
+      // playing 事件（syncFromEngine）统一重锚发布。
       const engineState = await getPlaybackEngineState()
       const isBuffering = engineState === 'buffering' || engineState === 'loading'
       const wasBufferingHold = isBufferingHold
       isBufferingHold = isBuffering
       engineConfirmedPlaying = !isBuffering && engineState === 'playing' && !!playerState.isPlay
+      if (!isBuffering) setNowPlayTime(position)
 
       if (!playerState.isPlay) return
 
@@ -325,9 +327,11 @@ export default () => {
       if (!playerState.isPlay || playerState.musicInfo.id != musicId) return
       if (genAtCall != seekGen) return
       // 落地门远位置拦截（见 seekLandingTarget 注释）：偏离落点 ≥1.5s 的快照不许
-      // 走到下面清窗口/发布；沿用同一条有界重试链（200ms × 6）等落地。
-      if (seekLandingBlocks(musicId, stamped.position)) {
-        if (attempt < 6) {
+      // 走到下面清窗口/发布；沿用同一条有界重试链等落地——上限 50 次（≈10s，
+      // 与落地门同寿命）：缓冲 3~8s 时旧上限 6 次（1.2s）会在缓冲期内烧完，
+      // 之后再无人重锚。非严格判定：滞后小偏差照常走到下方重锚歌词时钟。
+      if (seekLandingBlocks(musicId, stamped.position, false)) {
+        if (attempt < 50) {
           clearSyncRetry()
           syncRetryTimer = BackgroundTimer.setTimeout(() => {
             syncRetryTimer = null
@@ -348,7 +352,7 @@ export default () => {
         return
       }
       if (engineState !== 'playing' || (seekTargetPosition != null && Date.now() < seekHoldUntil && stamped.position <= 1 && seekTargetPosition >= 2)) {
-        if (attempt < 6) {
+        if (attempt < 50) {
           clearSyncRetry()
           syncRetryTimer = BackgroundTimer.setTimeout(() => {
             syncRetryTimer = null
@@ -422,6 +426,31 @@ export default () => {
         // 锚定先行（上游 usePlayerEvent 与 usePlayProgress 是两个独立订阅：playing
         // 既重锚歌词/时钟也做回拉——此前回拉分支 break 跳过锚定，全靠 300ms 快路径兜）。
         syncFromEngine(musicId)
+        // 新歌首次出声时刻（未验证 seek 判定的起播基准，见 pendingSeekVerify）。
+        if (trackPlayStartedId != musicId) {
+          trackPlayStartedId = musicId
+          trackPlayStartedAt = Date.now()
+        }
+        // 未验证 seek 兑现：标记在、经历过缓冲、未过期 → 在已成熟的引擎上把
+        // seek 无条件重发一次（不看出声回拉的偏差判定，盲区正是它测不出的
+        // 那种偏差）。重发走与回拉相同的布防/重锚路径；标记只兑现一次。
+        if (pendingSeekVerify != null && pendingSeekVerify.musicId == musicId && pendingSeekVerify.sawBuffering && Date.now() - pendingSeekVerify.armedAt < 15000) {
+          const verifyTarget = pendingSeekVerify.target
+          pendingSeekVerify = null
+          void setCurrentTime(verifyTarget).then((targetPosition) => {
+            if (!playerState.isPlay || playerState.musicInfo.id != musicId) return
+            if (targetPosition > 0) {
+              setNowPlayTime(targetPosition)
+              seekTargetPosition = targetPosition
+              seekHoldUntil = Date.now() + 2000
+              armSeekLanding(targetPosition, musicId)
+              syncFromEngine(musicId)
+              scheduleFastResync(musicId)
+            }
+          }).catch(() => {})
+        } else if (pendingSeekVerify != null && (pendingSeekVerify.musicId != musicId || Date.now() - pendingSeekVerify.armedAt >= 15000)) {
+          pendingSeekVerify = null
+        }
         // 出声回拉（上游 handlePlaying 的音频侧校正）：引擎报告位置=解码器播放头
         // （两引擎皆是），报告位置与 seek 意图（restorePlayTime）的偏差即「歌词与
         // 音频差固定偏移」的直接来源——偏差超过阈值才回拉（落点精确时不做无意义的
@@ -491,6 +520,7 @@ export default () => {
       case 'loading': {
         engineConfirmedPlaying = false
         isBufferingHold = true
+        if (pendingSeekVerify != null && pendingSeekVerify.musicId == musicId) pendingSeekVerify.sawBuffering = true
         startBuffering()
         // 与慢校准缓冲分支同一冻结策略：有锚点 → 自冻结在当前位置（seek 缓冲期
         // getPosition 回报的是 seek 目标，不可采信）；无锚点（恢复进度起播/新歌
@@ -545,36 +575,58 @@ export default () => {
   // 小回退，seek 前的远旧位置（差值 ≥2s）反而被放行发布，与目标值逐帧横跳
   // （真机录屏实测 174↔28 反复横跳 0.5~2s）。落地门独立于 2s 窗口：seek 发起后
   // 10s 内（与缓冲看门狗的 seek 意图宽限同尺度，FLAC seek 缓冲 5~8s 常见），
-  // 偏离落点目标 ≥1.5s 的引擎采样一律不许发布到进度条；只有 syncFromEngine 在
-  // playing 状态读到偏离 <1.5s 的快照才算「落地确认」并解除；超时自动解除自愈。
+  // 进度条发布路径只放行「目标附近且随播放合理推进」的采样（严格判定，见
+  // seekLandingBlocks）；只有 syncFromEngine 在 playing 状态读到偏离 <1.5s 的
+  // 快照才算「落地确认」并解除；超时自动解除自愈。
   // 落地门只拦引擎采样的发布，不拦 setProgress/回拉等意图发布，也不拦时钟与
-  // 歌词重锚（syncFromEngine 内部仍照常执行）。
+  // 歌词重锚（syncFromEngine 用非严格判定，内部照常执行）。
   let seekLandingTarget: number | null = null
   let seekLandingDeadline = 0
+  let seekLandingArmedAt = 0
   let seekLandingMusicId: string | null = null
   let seekLandingSyncGen = -1
   const clearSeekLanding = () => {
     seekLandingTarget = null
     seekLandingDeadline = 0
+    seekLandingArmedAt = 0
     seekLandingMusicId = null
     seekLandingSyncGen = -1
   }
   const armSeekLanding = (target: number, musicId: string) => {
     seekLandingTarget = target
     seekLandingDeadline = Date.now() + 10000
+    seekLandingArmedAt = Date.now()
     seekLandingMusicId = musicId
     seekLandingSyncGen = -1
   }
-  // 落地门是否正拦着这首歌的这个采样：目标在、歌曲对、未超时且偏离 ≥1.5s。
-  // 超时/异歌时顺手清掉落地状态并放行（恢复现有守卫自愈）。
-  const seekLandingBlocks = (musicId: string | null, position: number): boolean => {
+  // 落地门是否正拦着这首歌的这个采样。超时/异歌时顺手清掉落地状态并放行
+  // （恢复现有守卫自愈）。严格判定（慢 tick / 快路径的进度条发布）：落后目标的
+  // 采样（落地瞬间 sourceTime 滞后落点 0.3~1.5s）与超前到不可能的采样（向后
+  // seek 时引擎仍回报的旧位置）都不许发布——进度条钉在用户点的目标值，等
+  // syncFromEngine 落地确认后才放行正常走字。非严格判定（syncFromEngine
+  // 重锚）：只拦偏离 ≥1.5s 的远位置，滞后小偏差照常重锚歌词时钟。
+  const seekLandingBlocks = (musicId: string | null, position: number, strict = true): boolean => {
     if (seekLandingTarget == null) return false
     if (seekLandingMusicId != musicId || Date.now() > seekLandingDeadline) {
       clearSeekLanding()
       return false
     }
-    return Math.abs(position - seekLandingTarget) >= 1.5
+    if (!strict) return Math.abs(position - seekLandingTarget) >= 1.5
+    if (position < seekLandingTarget - 0.05) return true
+    const rate = Math.max(settingState.setting['player.playbackRate'] || 1, 1)
+    const maxAdvance = (Date.now() - seekLandingArmedAt) / 1000 * rate + 1.5
+    return position > seekLandingTarget + maxAdvance
   }
+  // —— 未验证 seek 兑现（2026-12-10）——
+  // 切歌后立刻 seek（流刚打开、引擎未稳）时落点不可靠：引擎回报位置≈目标，
+  // 实际出声位置却差一截；全 App 对齐机制共用回报位置这一个真相源，唯一音频
+  // 侧纠正者出声回拉拿回报与意图比、差 ≤0.3s 就不拉（盲区），偏差恒定、整首
+  // 歌词错位永不自愈。治法：引擎未确认在播、或新歌起播 10s 内发出的 seek 打
+  // 未验证标记；其后经历缓冲并恢复出声时，在已成熟的引擎上把这一下 seek 无
+  // 条件重发一次钉实落点（每标记只兑现一次，15s 过期作废，代价是多一次短缓冲）。
+  let pendingSeekVerify: { target: number, musicId: string, armedAt: number, sawBuffering: boolean } | null = null
+  let trackPlayStartedAt = 0
+  let trackPlayStartedId: string | null = null
 
   // —— 缓冲看门狗 + 出声回拉（完整移植上游 usePlayProgress 的 restorePlayTime/mediaBuffer）——
   // 上游行为（桌面版 usePlayProgress.ts）：
@@ -704,6 +756,14 @@ export default () => {
     seekHoldUntil = Date.now() + 2000
     seekGen++
     armSeekLanding(time, musicId)
+    // 未验证 seek 标记（见 pendingSeekVerify 注释）：引擎未确认在播、或新歌
+    // 起播 10s 内发出的 seek 落点不可靠，出声后要重发一次钉实。
+    const trackAgeMs = trackPlayStartedId == musicId ? Date.now() - trackPlayStartedAt : 0
+    if (!engineConfirmedPlaying || trackAgeMs < 10000) {
+      pendingSeekVerify = { target: time, musicId, armedAt: Date.now(), sawBuffering: !engineConfirmedPlaying }
+    } else {
+      pendingSeekVerify = null
+    }
 
     void setCurrentTime(time).then((targetPosition) => {
       if (!playerState.musicInfo.id || playerState.musicInfo.id != musicId) return
@@ -762,6 +822,9 @@ export default () => {
     seekHoldUntil = 0
     seekGen++
     clearSeekLanding()
+    pendingSeekVerify = null
+    trackPlayStartedAt = 0
+    trackPlayStartedId = null
     clearSyncRetry()
     clearBufferTimeout()
     restorePlayTime = null
@@ -812,6 +875,10 @@ export default () => {
   }
 
   const handleSetPlayInfo = () => {
+    // 切歌：未验证 seek 标记与起播基准作废，等新歌首次出声重新记录。
+    pendingSeekVerify = null
+    trackPlayStartedAt = 0
+    trackPlayStartedId = null
     // restorePlayTime = playProgress.nowPlayTime
     // void setCurrentTime(playerState.progress.nowPlayTime)
     // setMaxplayTime(playProgress.maxPlayTime)
@@ -945,7 +1012,7 @@ export default () => {
       }
     }
     // 正常播放时（非 seek 期间）：位置单调递增，丢弃偶发向后倒跳的微抖动（< 2s 倒跳）
-    if (seekTargetPosition == null && position < playerState.progress.nowPlayTime && (playerState.progress.nowPlayTime - position) < 2) {
+    if (position < playerState.progress.nowPlayTime && (playerState.progress.nowPlayTime - position) < 2) {
       return
     }
     // 位置读到 0 不准写进进度：中段位置读到 0 是未落地的采样（seek 瞬间引擎还没在新位置出声），
