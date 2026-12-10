@@ -1,6 +1,6 @@
 import { memo, useMemo } from 'react'
-import { View } from 'react-native'
-import { usePlayMusicInfo } from '@/store/player/hook'
+import { View, Text } from 'react-native'
+import { usePlayMusicInfo, useFetchSourceText } from '@/store/player/hook'
 import { useSettingValue } from '@/store/setting/hook'
 import { useI18n } from '@/lang'
 import { getPlayQuality } from '@/core/music/utils'
@@ -50,6 +50,7 @@ export default memo(() => {
   const t = useI18n()
   const playMusicInfo = usePlayMusicInfo()
   const playQuality = useSettingValue('player.playQuality')
+  const fetchSourceText = useFetchSourceText()
 
   const musicInfo = playMusicInfo.musicInfo
     ? 'progress' in playMusicInfo.musicInfo
@@ -75,6 +76,7 @@ export default memo(() => {
     <View style={styles.row}>
       <Badge type="tertiary">{abbr}</Badge>
       {qualityBadge ? <Badge type={qualityBadge.type}>{qualityBadge.label}</Badge> : null}
+      {fetchSourceText ? <Text style={styles.fetchText}>{fetchSourceText}</Text> : null}
     </View>
   )
 })
@@ -84,5 +86,10 @@ const styles = createStyle({
     flexDirection: 'row',
     alignItems: 'center',
     marginTop: 4,
+  },
+  fetchText: {
+    fontSize: 11,
+    color: '#999',
+    marginLeft: 6,
   },
 })
