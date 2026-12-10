@@ -89,7 +89,7 @@ export default memo(() => {
         ? <>
             <Badge type="secondary" bgColor="#b22222">{fetchSourceText.split(' · ').slice(1, -1).join(' · ')}</Badge>
             <Badge type="tertiary" bgColor={musicInfo ? SOURCE_COLOR[musicInfo.source] : undefined}>{abbr}</Badge>
-            <Badge type="sq" bgColor="#ffa900">{fetchSourceText.split(' · ').pop()}</Badge>
+            <Badge type="sq" bgColor="#ffa900">{(fetchSourceText.split(' · ').pop() ?? '')}</Badge>
           </>
         : <>
             <Badge type="tertiary" bgColor={musicInfo ? SOURCE_COLOR[musicInfo.source] : undefined}>{abbr}</Badge>
