@@ -22,7 +22,7 @@ import { audioClock } from '@/core/player/audioClock'
 // （此前的 rAF 每帧前向推进与轮询行同步随旧轮询架构一并删除）。
 import { play as resyncLyricToEngine, handlePlay as anchorLyricToEngineTime, verifyLyricLineSync } from '@/core/lyric'
 // 拖动预览用：直接把歌词 ticker 锚到手指目标行（暂停在那行，不随墙钟推进）。
-import { anchorLyric as anchorLyricPreview } from '@/plugins/lyric'
+import { anchorLyric as anchorLyricPreview, getLyricOffsetMs } from '@/plugins/lyric'
 import { onUnifiedPlayerEvent } from '@/plugins/player/engine'
 import {
   updateScrobbleInfo,
@@ -38,7 +38,7 @@ import {
 // 此值却一直停在 1000 没跟，逐字扫亮比行翻转晚约 1 秒（录屏逐帧实测：换行
 // 后整行熄灭约 1.0~1.1 秒才开始扫亮），用户体感「人声出来三四个字歌词才亮」。
 // 现 LYRIC_OFFSET_MS=+100，故补偿定 0。以后改行级偏移必须同改此处。
-const LYRIC_CLOCK_COMPENSATION_MS = 0
+const getLyricClockCompensationMs = () => 100 - getLyricOffsetMs()
 
 // 对齐上游 usePlaybackPersistence 的保存语义：始终持久化播放位置，
 // time 按开关取值——「记住播放进度」开启存真实进度，关闭存 0（下次从头播）。
@@ -189,11 +189,11 @@ export default () => {
         // 时钟尚无锚点（恢复进度起播/新歌起播）→ 锚到引擎位置，逐字插值才有基准。
         // 不能用 seek 窗口判定：窗口与缓冲结束可能同拍，清窗后仍需保持自冻结。
         // 恢复出声由引擎 playing 事件（syncFromEngine）统一重锚，此处不再做行同步。
-        audioClock.hold(audioClock.hasAnchor ? audioClock.getTime() * 1000 : position * 1000 - LYRIC_CLOCK_COMPENSATION_MS)
+        audioClock.hold(audioClock.hasAnchor ? audioClock.getTime() * 1000 : position * 1000 - getLyricClockCompensationMs())
         return
       }
 
-      audioClock.setAnchor(position * 1000 - LYRIC_CLOCK_COMPENSATION_MS, settingState.setting['player.playbackRate'], playerState.isPlay)
+      audioClock.setAnchor(position * 1000 - getLyricClockCompensationMs(), settingState.setting['player.playbackRate'], playerState.isPlay)
       // 回传引擎真实位置：重锚原生歌词/位置时钟（控制中心/灵动岛歌词与进度 UI 同源
       // 校准）。nativeFlac 路径带原生时钟戳精确回放；AVPlayer 路径无原生戳——快照
       // 产生于发起后 stamped.ageMs（往返半程）处，重锚发起时快照年龄 = 已流逝总时长
@@ -390,7 +390,7 @@ export default () => {
       if (seekLandingTarget != null && seekLandingMusicId == musicId) clearSeekLanding()
       engineConfirmedPlaying = true
       isBufferingHold = false
-      audioClock.setAnchor(stamped.position * 1000 - LYRIC_CLOCK_COMPENSATION_MS, settingState.setting['player.playbackRate'], true)
+      audioClock.setAnchor(stamped.position * 1000 - getLyricClockCompensationMs(), settingState.setting['player.playbackRate'], true)
       // 回退守卫（与快路径/慢校准同规）：seek 落地瞬间 sourceTime 可滞后落点
       // 0.3~1.5s，此时 seek 窗口可能已被快路径提前清掉，滞后值直发会让进度条
       // 缩一截再跳回；< 2s 的向后发布丢弃，时钟重锚不受影响，下一拍恢复真实值。
@@ -535,7 +535,7 @@ export default () => {
           void getPosition().then((position) => {
             if (!isBufferingHold || audioClock.hasAnchor || !playerState.isPlay) return
             if (playerState.musicInfo.id != musicId) return
-            audioClock.hold((position || 0) * 1000 - LYRIC_CLOCK_COMPENSATION_MS)
+            audioClock.hold((position || 0) * 1000 - getLyricClockCompensationMs())
           })
         }
         break
@@ -873,7 +873,7 @@ export default () => {
     seekHoldUntil = Date.now() + 2000
     seekGen++
     armSeekLanding(time, musicId)
-    audioClock.setAnchor(time * 1000 - LYRIC_CLOCK_COMPENSATION_MS, settingState.setting['player.playbackRate'], playerState.isPlay)
+    audioClock.setAnchor(time * 1000 - getLyricClockCompensationMs(), settingState.setting['player.playbackRate'], playerState.isPlay)
   }
 
   const handleSetPlayInfo = () => {
@@ -1022,7 +1022,7 @@ export default () => {
     // 例外：用户就是 seek 到开头（seek 目标 ≤ 0.5），那 0 是真的，放行。
     if (position <= 0.5 && playerState.progress.nowPlayTime > 2 && (seekTargetPosition == null || seekTargetPosition > 0.5)) return
     setNowPlayTime(position)
-    audioClock.setAnchor(position * 1000 - LYRIC_CLOCK_COMPENSATION_MS, rate || settingState.setting['player.playbackRate'], true)
+    audioClock.setAnchor(position * 1000 - getLyricClockCompensationMs(), rate || settingState.setting['player.playbackRate'], true)
     // 行级自愈探针（快路径层，≤250ms 收敛）：守卫条件（确认在播/非缓冲/非拖动/非
     // seek 窗口）已在上方逐条检查，position 为原生歌词时钟外推的引擎位置。覆盖
     // 「playing 事件被丢弃但快路径已复活」的窗口，比 1s 慢校准更快自愈。
