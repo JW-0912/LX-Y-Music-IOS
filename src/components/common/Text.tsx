@@ -138,10 +138,10 @@ const AnimatedColorTextAnimated = ({ style, size = 15, opacity: _opacity, color:
 // size/color/opacity/duration），把 Animated.Text 的动画 style/children/ref
 // 与 duration 挡在类型外面，避免动画类型漏进普通 <Text>（TS2769）。
 interface StaticColorTextProps extends _TextProps {
-    size?: number
-    color?: string
-    opacity?: number
-    duration?: number
+  size?: number
+  color?: string
+  opacity?: number
+  duration?: number
 }
 
 // duration === 0 的静态变体：歌词行高亮要求瞬时落色，但 useAnimateColor /
