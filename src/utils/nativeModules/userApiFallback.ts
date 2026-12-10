@@ -671,7 +671,7 @@ export const raceUserApiMusicUrl = async(
       apiSourceId: leg.script.id,
       apiSourceName: leg.script.name,
       verified,
-      legs: legs.map((item, itemIndex) => ({ apiSourceId: item.script.id, ok: itemIndex === index })),
+      legs: legs.flatMap((item, itemIndex) => item.status === 'pending' && itemIndex !== index ? [] : [{ apiSourceId: item.script.id, ok: itemIndex === index }]),
     })
   }
 
@@ -735,10 +735,10 @@ export const raceUserApiMusicUrl = async(
         const { requestKey, url, options: reqOptions } = event.data ?? {}
         if (typeof url != 'string' || !url) return
         if (inFlightFetches.has(requestKey)) return
-       // 单请求超时封顶 13s（与原版 lx-music-mobile / request.js 默认值对齐）：
-       // 脚本一次取链常串行发 2-3 个请求，8s 封顶会误杀唯一能出链的慢腿，
-      // 导致抢链全失败掉串行换源。整场仍由 RACE_TIMEOUT_MS=25s 兜底。
-       const cappedOptions = { ...(reqOptions ?? {}), timeout: Math.min(reqOptions?.timeout ?? 13_000, 13_000) }
+        // 单请求超时封顶 13s（与原版 lx-music-mobile / request.js 默认值对齐）：
+        // 脚本一次取链常串行发 2-3 个请求，8s 封顶会误杀唯一能出链的慢腿，
+        // 导致抢链全失败掉串行换源。整场仍由 RACE_TIMEOUT_MS=25s 兜底。
+        const cappedOptions = { ...(reqOptions ?? {}), timeout: Math.min(reqOptions?.timeout ?? 13_000, 13_000) }
         const req = fetchData(url, cappedOptions)
         inFlightFetches.set(requestKey, req)
         req.request
@@ -771,8 +771,8 @@ export const raceUserApiMusicUrl = async(
         if (!status || !result?.data?.url) {
           // 这条腿失败了：不吭声，等其它腿；全部腿都失败由这里收尾。
           raceLegs.delete(requestKey)
-         legs[owner.index].status = 'failed'
-         decide()
+          legs[owner.index].status = 'failed'
+          decide()
           return
         }
         raceLegs.delete(requestKey)
@@ -789,7 +789,7 @@ export const raceUserApiMusicUrl = async(
   try {
     // 先把所有脚本跑起来（同步执行；初始化失败的腿后面会直接报失败，不阻塞其它腿）。
     raceStartedAt = Date.now()
-  for (const { runtime } of runtimes) runtime.execute()
+    for (const { runtime } of runtimes) runtime.execute()
     // 再同时向所有腿发 musicUrl 请求。
     for (const [index, { script, runtime }] of runtimes.entries()) {
       const requestKey = `race__${Math.random().toString().slice(2)}`

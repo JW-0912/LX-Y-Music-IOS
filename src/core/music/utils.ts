@@ -1,3 +1,4 @@
+import { upgradeWyHttps } from '@/utils/common'
 import musicSdk, { findMusic } from '@/utils/musicSdk'
 import {
   getOtherSource as getOtherSourceFromStore,
@@ -641,7 +642,7 @@ export const getOnlineOtherSourceMusicUrl = async({
       userApiLog.info(`[换源播放] 最终音源: "${musicInfo.source}"`)
       userApiLog.info(`[换源播放] 歌曲: "${musicInfo.name}" - "${musicInfo.singer}"`)
       userApiLog.info(`[换源播放] 音质: ${type}`)
-      return { musicInfo, url, quality: type, isFromCache: false, verified: false }
+      return { musicInfo, url: upgradeWyHttps(url), quality: type, isFromCache: false, verified: false }
     })
     .catch(async(err: any) => {
       if (err.message == requestMsg.tooManyRequests) {
@@ -717,7 +718,7 @@ export const tryUserDefinedSourceToggle = async({
   musicInfo: LX.Music.MusicInfoOnline
   quality: LX.Quality
   isFromCache: boolean
-verified?: boolean
+  verified?: boolean
 }> => {
   const sourceList = getUserDefinedSourceList(musicInfo.source)
   const preferredQuality = quality ?? settingState.setting['player.playQuality']
@@ -750,7 +751,7 @@ verified?: boolean
   }
   if (global.lx.isPlayedStop) throw new Error(global.i18n.t('toggle_source_failed'))
 
-  const scriptSlots: Array<ParallelRaceScript | undefined> = new Array(candidates.length)
+  const scriptSlots = new Array<ParallelRaceScript | undefined>(candidates.length)
   // 候选脚本并行读取（原串行逐个读存储，脚本多时白等）
   await Promise.all(candidates.map(async(source, index) => {
     try {
@@ -771,7 +772,7 @@ verified?: boolean
     }
   }))
   const scripts = scriptSlots.filter((script): script is ParallelRaceScript => !!script)
-if (!scripts.length) throw new Error(global.i18n.t('toggle_source_failed'))
+  if (!scripts.length) throw new Error(global.i18n.t('toggle_source_failed'))
 
   console.log(`[播放策略] [切换音源] 并行抢链: ${scripts.map(s => s.name).join(' / ')}，超时 ${RACE_TIMEOUT_MS / 1000} 秒`)
   const raceResult = await raceUserApiMusicUrl(
@@ -779,8 +780,8 @@ if (!scripts.length) throw new Error(global.i18n.t('toggle_source_failed'))
     { source: musicInfo.source, type: preferredQuality, musicInfo: toOldMusicInfo(musicInfo) },
     { timeoutMs: RACE_TIMEOUT_MS },
   )
-  raceResult?.legs?.forEach(leg => recordSourceOutcome(leg.apiSourceId, leg.ok, raceResult.tooManyRequests))
-if (raceResult?.tooManyRequests) throw new Error(requestMsg.tooManyRequests)
+  raceResult?.legs?.forEach(leg => { recordSourceOutcome(leg.apiSourceId, leg.ok, raceResult.tooManyRequests) })
+  if (raceResult?.tooManyRequests) throw new Error(requestMsg.tooManyRequests)
   if (raceResult?.url) {
     if (global.lx.isPlayedStop) throw new Error(global.i18n.t('toggle_source_failed'))
     console.log('[播放策略] [切换音源] ========== 并行抢链成功! ==========')
@@ -818,7 +819,7 @@ export const handleGetOnlineMusicUrl = async({
   musicInfo: LX.Music.MusicInfoOnline
   quality: LX.Quality
   isFromCache: boolean
-verified?: boolean
+  verified?: boolean
 }> => {
   if (!(await global.lx.apiInitPromise[0])) {
     userApiLog.error('[在线播放] API 未初始化，无法获取播放地址')
@@ -953,7 +954,8 @@ verified?: boolean
         }).then((result) => {
           void saveOtherSourceFromStore(musicInfo.id, [result.musicInfo])
           return result
-      })
+        })
+      }
       userApiLog.error('[在线播放] ========== 获取失败 ==========')
       userApiLog.error('[在线播放] 未找到其他可用音源')
       throw err
@@ -1004,7 +1006,7 @@ verified?: boolean
   // 没有可抢的音源（未导入任何自定义音源）或不允许换源：走原来的单音源直取。
   return tryGetMusicUrlWithFallback(fallbackQualities)
     .then(({ url, type }) => {
-      return { musicInfo, url, quality: type, isFromCache: false, verified: false }
+      return { musicInfo, url: upgradeWyHttps(url), quality: type, isFromCache: false, verified: false }
     })
     .catch(async(err: any) => {
       if (!allowToggleSource) {

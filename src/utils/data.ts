@@ -402,8 +402,8 @@ export const removeListMusics = async(ids: string[]): Promise<void> => {
 // 歌曲 URL 缓存不设 TTL（对齐原版）：签名链过期不预先作废，先用缓存试播，播放失败/预载探活失败时由 isRefresh 强制重取。
 export const getMusicUrl = async(musicInfo: LX.Music.MusicInfo, type: LX.Quality) =>
   getData<string | { url: string, savedAt: number, verified?: boolean }>(`${storageDataPrefix.musicUrl}${musicInfo.id}_${type}`).then((cached) => {
-   if (!cached) return ''
-   return upgradeWyHttps(typeof cached == 'string' ? cached : cached.url)
+    if (!cached) return ''
+    return upgradeWyHttps(typeof cached == 'string' ? cached : cached.url)
   })
 export const saveMusicUrl = async(musicInfo: LX.Music.MusicInfo, type: LX.Quality, url: string, verified = false) =>
   saveData(`${storageDataPrefix.musicUrl}${musicInfo.id}_${type}`, { url: upgradeWyHttps(url), savedAt: Date.now(), verified })

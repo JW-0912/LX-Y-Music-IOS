@@ -187,10 +187,12 @@ const resolveMusicUrlInternal = async({
     isRefresh,
     allowToggleSource,
   }).then(({ url, quality: resolvedQuality, musicInfo: targetMusicInfo, isFromCache, verified }) => {
-    if (targetMusicInfo.id != currentMusicInfo.id && !isFromCache) { void saveMusicUrl(targetMusicInfo, resolvedQuality, url, verified) }
-    void saveMusicUrl(currentMusicInfo, resolvedQuality, url, verified)
+    if (!isFromCache) {
+      if (targetMusicInfo.id != currentMusicInfo.id) { void saveMusicUrl(targetMusicInfo, resolvedQuality, url, verified) }
+      void saveMusicUrl(currentMusicInfo, resolvedQuality, url, verified)
+    }
     setLastTryQuality(currentMusicInfo.id, resolvedQuality)
-    if (currentMusicInfo.id !== musicInfo.id) void saveMusicUrl(musicInfo, resolvedQuality, url, verified)
+    if (!isFromCache && currentMusicInfo.id !== musicInfo.id) void saveMusicUrl(musicInfo, resolvedQuality, url, verified)
     return { url, quality: resolvedQuality ?? targetQuality }
   })
 }

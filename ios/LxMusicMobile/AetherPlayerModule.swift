@@ -595,7 +595,8 @@ final class AetherPlayerModule: RCTEventEmitter {
     rejecter reject: @escaping RCTPromiseRejectBlock
   ) {
     Task { @MainActor in
-      self.nowPlayingGeneration += 1
+      // 逐行歌词更新传空 artwork：不递增世代（否则取消在途封面下载），保留已暂存封面
+      if !artwork.isEmpty { self.nowPlayingGeneration += 1 }
       let generation = self.nowPlayingGeneration
       let engine: AetherEngine
       do {
@@ -608,7 +609,7 @@ final class AetherPlayerModule: RCTEventEmitter {
         MPMediaItemPropertyTitle: title,
         MPMediaItemPropertyArtist: artist,
       ]
-      if !artwork.isEmpty, artwork == self.nowPlayingArtworkURL,
+      if (artwork.isEmpty || artwork == self.nowPlayingArtworkURL),
          let cachedArtwork = self.nowPlayingArtwork {
         info[MPMediaItemPropertyArtwork] = cachedArtwork
         engine.setAudioNowPlayingInfo(info)
