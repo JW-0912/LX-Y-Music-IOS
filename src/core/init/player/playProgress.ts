@@ -25,6 +25,14 @@ import { play as resyncLyricToEngine, handlePlay as anchorLyricToEngineTime, ver
 import { anchorLyric as anchorLyricPreview } from '@/plugins/lyric'
 import { onUnifiedPlayerEvent } from '@/plugins/player/engine'
 
+// 逐字歌词时钟（audioClock）锚定补偿（ms）：2026-12-10 AE 真机实测，引擎回报
+// 位置领先喇叭实际出声约 1 秒，audioClock 若按引擎原值锚定，逐字高亮整体早亮。
+// 凡把引擎位置锚进 audioClock 的地方都减去此值；进度条/store 与 seek 守卫、
+// 回拉判断仍用引擎原值（它们以引擎坐标为准，不受影响）。行级 ticker 的同类
+// 补偿在 plugins/lyric 的 LYRIC_OFFSET_MS（-900 = +100 提前量 - 1000ms 领先），
+// 两处需同改。
+const LYRIC_CLOCK_COMPENSATION_MS = 1000
+
 import {
   updateScrobbleInfo,
   updateScrobblePlayTime,
@@ -172,7 +180,7 @@ export default () => {
         return
       }
 
-      audioClock.setAnchor(position * 1000, settingState.setting['player.playbackRate'], playerState.isPlay)
+      audioClock.setAnchor(position * 1000 - LYRIC_CLOCK_COMPENSATION_MS, settingState.setting['player.playbackRate'], playerState.isPlay)
       // 回传引擎真实位置：重锚原生歌词/位置时钟（控制中心/灵动岛歌词与进度 UI 同源
       // 校准）。nativeFlac 路径带原生时钟戳精确回放；AVPlayer 路径无原生戳——快照
       // 产生于发起后 stamped.ageMs（往返半程）处，重锚发起时快照年龄 = 已流逝总时长
@@ -352,7 +360,7 @@ export default () => {
       seekHoldUntil = 0
       engineConfirmedPlaying = true
       isBufferingHold = false
-      audioClock.setAnchor(stamped.position * 1000, settingState.setting['player.playbackRate'], true)
+      audioClock.setAnchor(stamped.position * 1000 - LYRIC_CLOCK_COMPENSATION_MS, settingState.setting['player.playbackRate'], true)
       setNowPlayTime(stamped.position)
       anchorLyricToEngineTime(stamped.position * 1000)
       const ageMs = stamped.snapshotAt > 0 ? 0 : Math.max(0, Date.now() - calibStartedAt - stamped.ageMs)
@@ -868,7 +876,7 @@ export default () => {
     // 例外：用户就是 seek 到开头（seek 目标 ≤ 0.5），那 0 是真的，放行。
     if (position <= 0.5 && playerState.progress.nowPlayTime > 2 && (seekTargetPosition == null || seekTargetPosition > 0.5)) return
     setNowPlayTime(position)
-    audioClock.setAnchor(position * 1000, rate || settingState.setting['player.playbackRate'], true)
+    audioClock.setAnchor(position * 1000 - LYRIC_CLOCK_COMPENSATION_MS, rate || settingState.setting['player.playbackRate'], true)
     // 行级自愈探针（快路径层，≤250ms 收敛）：守卫条件（确认在播/非缓冲/非拖动/非
     // seek 窗口）已在上方逐条检查，position 为原生歌词时钟外推的引擎位置。覆盖
     // 「playing 事件被丢弃但快路径已复活」的窗口，比 1s 慢校准更快自愈。
