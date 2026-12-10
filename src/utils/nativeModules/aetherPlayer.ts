@@ -60,6 +60,7 @@ interface NativeAetherPlayerModule {
   seekTo?: (position: number) => Promise<number>
   setVolume?: (volume: number) => Promise<void>
   setRate?: (rate: number) => Promise<void>
+  setNowPlayingIdentity?: (title: string, artist: string, artwork: string) => Promise<void>
   getPosition?: () => Promise<number>
   getBufferedPosition?: () => Promise<number>
   getDuration?: () => Promise<number>
@@ -99,6 +100,14 @@ export const pauseAether = async() => assertSupported('pause')()
 export const stopAether = async() => assertSupported('stop')()
 export const resetAether = async() => assertSupported('reset')()
 export const seekAether = async(position: number) => assertSupported('seekTo')(position)
+// Stage title/artist/artwork into AE's own Now Playing session (Dynamic
+// Island / lock screen). Silent no-op when the native method is absent.
+export const setNowPlayingIdentity = async(title: string, artist: string, artwork: string) => {
+  const target = AetherPlayerModule?.setNowPlayingIdentity
+  if (Platform.OS != 'ios' || typeof target != 'function') return
+  return target.call(AetherPlayerModule, title, artist, artwork)
+}
+
 export const setAetherVolume = async(volume: number) => assertSupported('setVolume')(volume)
 export const setAetherRate = async(rate: number) => assertSupported('setRate')(rate)
 export const getAetherPosition = async() => assertSupported('getPosition')()
