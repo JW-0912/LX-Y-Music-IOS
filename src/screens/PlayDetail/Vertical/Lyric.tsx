@@ -421,7 +421,7 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
   // 外部回正请求（handleScrollToActive 非 force 路径）：只登记目标偏移，由连续
   // 滚动循环在下一帧消费。绝不由 handleScrollToActive 直接发原生 animated
   // 滚动——那会与循环的逐帧写偏移构成两个驱动源（见该函数注释）。
-  const pendingGlideToRef = useRef<number | null>(null) 
+  const pendingGlideToRef = useRef<number | null>(null)
   const scrollToActiveContinuous = (ts: number) => {
     const t = audioClock.getTime() * 1000 // ms
     if (t === lastContinuousTimeRef.current) {
