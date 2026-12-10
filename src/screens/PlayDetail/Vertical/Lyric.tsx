@@ -98,9 +98,11 @@ const LrcLine = memo(
     const words = wordsByIndex[lineNum] ?? null
 
     const colors = useMemo(() => {
+      // 不透明度恒定 1：激活/非激活只靠颜色区分。原先非激活 0.8、激活 1，
+      // 换行瞬间整行亮度跳一截，就是多版「歌词闪」的来源之一（用户 2026-12-11 指出）。
       return isActive
         ? ([theme.isDark ? theme['c-font'] : theme['c-primary-font-active'], theme['c-primary-alpha-200'], 1] as const)
-        : ([theme['c-450'], theme['c-400'], 0.8] as const)
+        : ([theme['c-450'], theme['c-400'], 1] as const)
     }, [isActive, theme])
 
     // 行布局（字号/字重/行高）与激活状态解耦：激活行仅靠颜色高亮，不再放大加粗。
@@ -138,9 +140,7 @@ const LrcLine = memo(
                 size={size}
                 isActive={isActive}
                 playedColor={colors[0]}
-                // 激活行 opacity=1、非激活 0.8，未唱字若同色会比其他行灰得亮一截
-                // （用户看到的「多亮一点但不是高亮」）。激活时给未唱字补 0.8 透明度对齐。
-                inactiveColor={isActive ? 'rgba(155,155,155,0.8)' : theme['c-450']}
+                inactiveColor={theme['c-450']}
               />
               )
             : (
