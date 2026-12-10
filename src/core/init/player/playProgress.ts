@@ -34,7 +34,7 @@ import {
 // 位置领先喇叭实际出声约 1 秒，audioClock 若按引擎原值锚定，逐字高亮整体早亮。
 // 凡把引擎位置锚进 audioClock 的地方都减去此值；进度条/store 与 seek 守卫、
 // 回拉判断仍用引擎原值（它们以引擎坐标为准，不受影响）。行级 ticker 的同类
-// 补偿在 plugins/lyric 的 LYRIC_OFFSET_MS（-900 = +100 提前量 - 1000ms 领先），
+// 补偿在 plugins/lyric 的 LYRIC_OFFSET_MS（现定 -600，见该文件的取值沿革），
 // 两处需同改。
 const LYRIC_CLOCK_COMPENSATION_MS = 1000
 
