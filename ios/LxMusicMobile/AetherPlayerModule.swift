@@ -66,6 +66,8 @@
 import AetherEngine
 import Combine
 import Foundation
+import MediaPlayer
+import UIKit
 
 @objc(AetherPlayerModule)
 final class AetherPlayerModule: RCTEventEmitter {
@@ -86,6 +88,9 @@ final class AetherPlayerModule: RCTEventEmitter {
   private var currentRate: Float = 1.0
   private var lastEmittedState: String?
   private var loadGeneration = 0
+  private var nowPlayingGeneration = 0
+  private var nowPlayingArtworkURL: String?
+  private var nowPlayingArtwork: MPMediaItemArtwork?
 
   // MARK: - RCTEventEmitter
 
@@ -575,6 +580,58 @@ final class AetherPlayerModule: RCTEventEmitter {
       }
       engine.ownsAudioNowPlaying = enabled.boolValue
       resolve(nil)
+    }
+  }
+
+  // Stage the same identity JS writes to MPNowPlayingInfoCenter into AE, so
+  // AE's own AVPlayer Now Playing session (Dynamic Island / lock screen)
+  // shows title/artist/artwork instead of a blank card. Text is staged
+  // first; artwork is downloaded and staged again when it arrives.
+  @objc func setNowPlayingIdentity(
+    _ title: String,
+    artist: String,
+    artwork: String,
+    resolver resolve: @escaping RCTPromiseResolveBlock,
+    rejecter reject: @escaping RCTPromiseRejectBlock
+  ) {
+    Task { @MainActor in
+      self.nowPlayingGeneration += 1
+      let generation = self.nowPlayingGeneration
+      let engine: AetherEngine
+      do {
+        engine = try self.ensureEngine()
+      } catch {
+        reject("AETHER_NOW_PLAYING_FAILED", "setNowPlayingIdentity failed", error)
+        return
+      }
+      var info: [String: Any] = [
+        MPMediaItemPropertyTitle: title,
+        MPMediaItemPropertyArtist: artist,
+      ]
+      if !artwork.isEmpty, artwork == self.nowPlayingArtworkURL,
+         let cachedArtwork = self.nowPlayingArtwork {
+        info[MPMediaItemPropertyArtwork] = cachedArtwork
+        engine.setAudioNowPlayingInfo(info)
+        resolve(nil)
+        return
+      }
+      engine.setAudioNowPlayingInfo(info)
+      resolve(nil)
+      guard !artwork.isEmpty, let artworkURL = URL(string: artwork) else { return }
+      var request = URLRequest(url: artworkURL)
+      request.setValue(
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        forHTTPHeaderField: "User-Agent"
+      )
+      guard let (data, _) = try? await URLSession.shared.data(for: request),
+            generation == self.nowPlayingGeneration,
+            let image = UIImage(data: data) else { return }
+      let artworkItem = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+      self.nowPlayingArtworkURL = artwork
+      self.nowPlayingArtwork = artworkItem
+      var updatedInfo = info
+      updatedInfo[MPMediaItemPropertyArtwork] = artworkItem
+      engine.setAudioNowPlayingInfo(updatedInfo)
     }
   }
 
