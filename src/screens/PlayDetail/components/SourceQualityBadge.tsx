@@ -85,8 +85,8 @@ const styles = createStyle({
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginTop: 0,
-    marginBottom: 6,
+    marginTop: 6,
+    marginBottom: 0,
   },
   fetchText: {
     fontSize: 11,
