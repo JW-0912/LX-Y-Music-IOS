@@ -537,7 +537,7 @@ export default () => {
   // 窗口超时自愈（2s），引擎在落点附近恢复播放时提前结束窗口（见 getCurrentTime
   // 与 syncFromEngine）。seekGen 代际计数：在途的位置快照/状态查询返回后，若期间
   // 用户又发起了新 seek，旧快照直接丢弃，防旧落点覆盖新窗口。
-    let seekTargetPosition: number | null = null
+let seekTargetPosition: number | null = null
   let seekHoldUntil = 0
   let seekGen = 0
   // —— seek 落地门（2026-12-10）——
