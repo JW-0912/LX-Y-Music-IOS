@@ -152,9 +152,15 @@ export default () => {
       // 例外：用户就是 seek 到开头（seek 目标 ≤ 0.5），那 0 是真的，放行。
       if (position <= 0.5 && playerState.progress.nowPlayTime > 2 && (seekTargetPosition == null || seekTargetPosition > 0.5)) return
 
+      // 与快路径同一道回退守卫：非 seek 窗口期位置只应单调前进；引擎带戳位置在
+      // seek 落地瞬间可滞后落点 0.3~1.5s（sourceTime 语义），直发会让进度条先缩
+      // 一截、下一 tick 再跳回。< 2s 的向后值一律丢弃，等下一拍的真实位置。
+      if (seekTargetPosition == null && position < playerState.progress.nowPlayTime && (playerState.progress.nowPlayTime - position) < 2) return
+
       setNowPlayTime(position)
 
       // 先检查引擎状态：buffering 期间音频没有真正渲染，getPosition() 返回的是
+      
       // seek 目标而非实际播放位置。此时冻结 audioClock（scrollToActiveContinuous
       // 与逐字插值不会外推超前）；行级歌词由 app_event.pause（controller 对
       // buffering 状态发出，≈上游 waiting→pause）冻结。恢复出声后由引擎 playing
@@ -175,7 +181,7 @@ export default () => {
         // 时钟尚无锚点（恢复进度起播/新歌起播）→ 锚到引擎位置，逐字插值才有基准。
         // 不能用 seek 窗口判定：窗口与缓冲结束可能同拍，清窗后仍需保持自冻结。
         // 恢复出声由引擎 playing 事件（syncFromEngine）统一重锚，此处不再做行同步。
-        audioClock.hold((audioClock.hasAnchor ? audioClock.getTime() : position) * 1000)
+        audioClock.hold(audioClock.hasAnchor ? audioClock.getTime() * 1000 : position * 1000 - LYRIC_CLOCK_COMPENSATION_MS)
         return
       }
 
@@ -360,7 +366,12 @@ export default () => {
       engineConfirmedPlaying = true
       isBufferingHold = false
       audioClock.setAnchor(stamped.position * 1000 - LYRIC_CLOCK_COMPENSATION_MS, settingState.setting['player.playbackRate'], true)
-      setNowPlayTime(stamped.position)
+      // 回退守卫（与快路径/慢校准同规）：seek 落地瞬间 sourceTime 可滞后落点
+      // 0.3~1.5s，此时 seek 窗口可能已被快路径提前清掉，滞后值直发会让进度条
+      // 缩一截再跳回；< 2s 的向后发布丢弃，时钟重锚不受影响，下一拍恢复真实值。
+      if (!(stamped.position < playerState.progress.nowPlayTime && (playerState.progress.nowPlayTime - stamped.position) < 2)) {
+        setNowPlayTime(stamped.position)
+      }
       anchorLyricToEngineTime(stamped.position * 1000)
       const ageMs = stamped.snapshotAt > 0 ? 0 : Math.max(0, Date.now() - calibStartedAt - stamped.ageMs)
       void reanchorNowPlayingLyric(stamped.position * 1000, stamped.snapshotAt, ageMs)
@@ -472,7 +483,7 @@ export default () => {
           void getPosition().then((position) => {
             if (!isBufferingHold || audioClock.hasAnchor || !playerState.isPlay) return
             if (playerState.musicInfo.id != musicId) return
-            audioClock.hold((position || 0) * 1000)
+            audioClock.hold((position || 0) * 1000 - LYRIC_CLOCK_COMPENSATION_MS)
           })
         }
         break
@@ -738,7 +749,7 @@ export default () => {
     seekTargetPosition = time
     seekHoldUntil = Date.now() + 2000
     seekGen++
-    audioClock.setAnchor(time * 1000, settingState.setting['player.playbackRate'], playerState.isPlay)
+    audioClock.setAnchor(time * 1000 - LYRIC_CLOCK_COMPENSATION_MS, settingState.setting['player.playbackRate'], playerState.isPlay)
   }
 
   const handleSetPlayInfo = () => {
