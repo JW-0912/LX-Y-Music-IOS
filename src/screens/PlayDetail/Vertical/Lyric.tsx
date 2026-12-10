@@ -438,6 +438,13 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
     // 末位参数 false：统一用非激活行高做基准，切行前后同基准，不会突跳。
     let i = lineRef.current.line
     if (i < 0 || i >= lyricLines.length) i = 0
+    // 预滚动：下一行开口前 320ms 就把滚动目标切到下一行，弹簧提前出发，
+    // 让「下一行到达中心」与「下一行亮起（人声开口）」同一时刻，而不是亮起后
+    // 再花 0.3~0.5s 滑过去（用户 2026-12-11 要求同步）。高亮本身仍由 ticker
+    // 在开口时刻切换，不提前。audioClock 基准下换行时刻 = 下一行 time 减
+    // 补偿量（100 - 偏移，与 playProgress/点行锚点同基准）。
+    const nextLine = lyricLines[i + 1]
+    if (nextLine && t >= nextLine.time - (100 - getLyricOffsetMs()) - 320) i += 1
     const continuousOffset = lyricScrollLayoutRef.current.getTargetOffsetPrecise(i, listHeight, lyricLines, 0.5, paddingV, 0, false)
     if (i !== lastContinuousIndexRef.current) {
       lastContinuousIndexRef.current = i
