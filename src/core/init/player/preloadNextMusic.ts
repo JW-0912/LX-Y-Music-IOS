@@ -88,9 +88,10 @@ export default () => {
 
   const handlePlayProgressChanged: typeof global.state_event.playProgressChanged = (progress) => {
     const duration = progress.maxPlayTime
-    // 对齐上游触发阈值：剩余 < 20s（且总长 > 10s）时开始预取下一首——
-    // 为 URL 获取 + 可用性探测（含失败刷新重试）留足时间
-    if (duration > 10 && duration - progress.nowPlayTime < 20 && !preloadMusicInfo.info) {
+    // 触发阈值：剩余 < 60s（且总长 > 10s）时开始预取下一首——并行抢链慢时
+    // 单次取链可达 6~15s，20s 阈值经常来不及，提前到 60s 给取链+刷新重试
+    // 留足时间（用户已开音频预载开关）。
+    if (duration > 10 && duration - progress.nowPlayTime < 60 && !preloadMusicInfo.info) {
       void preloadNextMusicUrl(progress.nowPlayTime)
     }
   }
