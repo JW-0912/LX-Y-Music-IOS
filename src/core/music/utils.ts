@@ -966,7 +966,7 @@ export const handleGetOnlineMusicUrl = async({
 
   // 取链策略（用户 2026-12-11 亲定）：
   // 第一平台+指定音质 → 逐档降音质（最低 320k，320 以下不取）→ 换其它平台
-  // 同样逐档降 → 换下一条自定义音源插件重复以上 → 全部失败或总时长超 60 秒
+  // 同样逐档降 → 换下一条自定义音源插件重复以上 → 全部失败或总时长超 15 秒
   // 直接失败，控制器自动跳下一首。插件条数决定换源次数。
   const ladderFor = (info: LX.Music.MusicInfoOnline): LX.Quality[] => {
     const avail = Object.keys(info.meta._qualitys ?? {}) as LX.Quality[]
@@ -976,7 +976,7 @@ export const handleGetOnlineMusicUrl = async({
     const list = ranks.filter(q => !avail.length || avail.includes(q))
     return list.length ? list : ranks.slice(-1)
   }
-  const deadline = Date.now() + 60_000
+  const deadline = Date.now() + 15_000
   const plugins = allowToggleSource ? getUserDefinedSourceList() : []
   const pluginRounds: Array<string | undefined> = plugins.length ? plugins.map(p => p.id) : [undefined]
   let lastErr: any = new Error(global.i18n.t('toggle_source_failed'))
@@ -986,7 +986,7 @@ export const handleGetOnlineMusicUrl = async({
     for (let pi = 0; pi < platformInfos.length; pi++) {
       const info = platformInfos[pi]
       for (const q of ladderFor(info)) {
-        if (Date.now() > deadline) throw new Error('get music url timeout 60s')
+        if (Date.now() > deadline) throw new Error('get music url timeout 15s')
         if (global.lx.isPlayedStop) throw lastErr
         try {
           if (pluginId) {
