@@ -69,7 +69,9 @@ export default memo(() => {
       : playMusicInfo.musicInfo
     : null
 
-  const abbr = musicInfo ? (SOURCE_ABBR[musicInfo.source] ?? musicInfo.source.toUpperCase()) : ''
+  const fetchPlat = fetchSourceText ? fetchSourceText.split(' ')[0] : ''
+  const badgeSource = fetchPlat || (musicInfo ? musicInfo.source : '')
+  const abbr = badgeSource ? (SOURCE_ABBR[badgeSource] ?? badgeSource.toUpperCase()) : ''
 
   const qualityBadge = useMemo(() => {
     if (!musicInfo || musicInfo.source === 'local') return null
@@ -88,11 +90,11 @@ export default memo(() => {
       {fetchSourceText
         ? <>
             <Badge type="secondary" bgColor="#b22222">{fetchSourceText.split(' · ').slice(1, -1).join(' · ')}</Badge>
-            <Badge type="tertiary" bgColor={musicInfo ? SOURCE_COLOR[musicInfo.source] : undefined}>{abbr}</Badge>
+            <Badge type="tertiary" bgColor={SOURCE_COLOR[badgeSource]}>{abbr}</Badge>
             <Badge type="sq" bgColor="#ffa900">{(fetchSourceText.split(' · ').pop() ?? '')}</Badge>
           </>
         : <>
-            <Badge type="tertiary" bgColor={musicInfo ? SOURCE_COLOR[musicInfo.source] : undefined}>{abbr}</Badge>
+            <Badge type="tertiary" bgColor={SOURCE_COLOR[badgeSource]}>{abbr}</Badge>
             {qualityBadge ? <Badge type={qualityBadge.type} bgColor={qualityBadge.type === 'sq' ? '#ffa900' : qualityBadge.type === 'hq' ? '#007aff' : '#b22222'}>{qualityBadge.label}</Badge> : null}
           </>}
     </View>
