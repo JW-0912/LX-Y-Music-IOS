@@ -1295,8 +1295,16 @@ static void LXSetNowPlayingArtwork(NSString *artworkPath) {
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
     [request setValue:@"Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/69.0.3497.100 Safari/537.36" forHTTPHeaderField:@"User-Agent"];
     LXNowPlayingArtworkTask = [[NSURLSession sharedSession] dataTaskWithRequest:request completionHandler:^(NSData * _Nullable data, NSURLResponse * _Nullable response, NSError * _Nullable error) {
-      if (error != nil || data.length == 0) return;
-      UIImage *image = [UIImage imageWithData:data];
+      UIImage *image = (error == nil && data.length > 0) ? [UIImage imageWithData:data] : nil;
+      if (image == nil) {
+        // 下载失败必须清掉任务标记：LXSetNowPlayingArtwork 对同 URL 的早退
+        // 条件含「任务在途」，不清的话后续每次元数据发布都以为还在下载、
+        // 永远不重试，封面整首缺失。清掉后下一行歌词的元数据发布即重试。
+        dispatch_async(dispatch_get_main_queue(), ^{
+          if (requestId == LXNowPlayingArtworkRequestId) LXNowPlayingArtworkTask = nil;
+        });
+        return;
+      }
       setArtwork(image);
     }];
     [LXNowPlayingArtworkTask resume];
