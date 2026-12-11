@@ -1003,18 +1003,28 @@ export const handleGetOnlineMusicUrl = async({
         })
         raceResult = await new Promise<any>((resolve, reject) => {
           let settled = false
-          let pending = 1
-          const fail = (e: any) => { if (!settled && --pending <= 0) reject(e) }
+          // pending 计两份：原平台这一腿 + 跨平台搜索本身。搜索回来后
+          // 先把其它平台的腿数加上、再扣掉搜索这一份；搜到 0 个也只扣
+          // 搜索这一份，不能连还在跑的原平台腿一起判死（原平台秒拒、
+          // 或搜到 0 个但原平台慢成功，都是常见路径）。
+          let pending = 2
+          const fail = (e: any) => {
+            if (settled) return
+            if (--pending <= 0) { settled = true; reject(e) }
+          }
           const ok = (r: any) => { if (!settled) { settled = true; resolve(r) } }
           void tryOne(musicInfo).then(ok, fail)
           void getOtherSource(musicInfo).then((others: any[]) => {
             if (settled) return
-            if (!others?.length) { fail(new Error('no other source')); return }
-            pending += others.length
-            others.forEach((info: any) => { void tryOne(info).then(ok, fail) })
+            if (others?.length) {
+              pending += others.length
+              others.forEach((info: any) => { void tryOne(info).then(ok, fail) })
+            }
             fail(new Error('search done'))
           }).catch(fail)
-          setTimeout(() => { if (!settled) reject(new Error(global.i18n.t('toggle_source_failed'))) }, 25000)
+          setTimeout(() => {
+            if (!settled) { settled = true; reject(new Error(global.i18n.t('toggle_source_failed'))) }
+          }, 25000)
         })
       } finally {
         clearTimeout(hedgeTimer)
