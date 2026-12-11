@@ -762,6 +762,12 @@ static NSObject *LXLyricLock(void);
 // 引擎播放真值（原生侧、不依赖 JS 桥）：由 RNTP 生命周期事件维护（见
 // LXHandleTrackPlayerLifecycleNotification）。看门狗在 JS 线程停摆 / 回传丢失时用它兜底。
 static BOOL LXNowPlayingEnginePlaying = NO;
+// AE 会话是否接管中（loading/playing/paused/buffering）。AE 与 RNTP 共用同一
+// 生命周期通知名且此前不带来源：AE 出声期间 RNTP reset/state(idle/paused)
+// 迟到事件会把真值打成 NO、reset 还清掉整份卡片缓存 —— 灵动岛（AE 的
+// AVPlayer 会话）显示在播、控制中心（本中心）却「未在播放」的直因。
+// 来源打标后，AE 接管期间 RNTP 生命周期一律忽略；AE idle/stopped 才交还。
+static BOOL LXAetherSessionActive = NO;
 // 最近一次真正发布 nowPlayingInfo 的时刻（CACurrentMediaTime 毫秒）。
 // 看门狗据此只在「JS 侧已经静默 >5s」时才接管重发：JS 正常发布时原生不插手
 // （避免每 3s 的无谓重发干扰用户按压/拖进度），JS 停摆或发布丢失时原生 5s 内接管。
@@ -1008,8 +1014,9 @@ static MPNowPlayingPlaybackState LXResolveNowPlayingPublishStateLocked(void) {
   // 更抗未来新增调用点（NSMutableDictionary 非线程安全）
   @synchronized (LXLyricLock()) {
     if (LXNowPlayingState != MPNowPlayingPlaybackStateStopped || LXNowPlayingInfoCache.count == 0) return LXNowPlayingState;
-    // 暂停语义要求速率为 0：否则系统会继续按旧速率外推进度条
-    LXNowPlayingInfoCache[MPNowPlayingInfoPropertyPlaybackRate] = @0;
+    // 只决定发布态，不写回缓存速率：旧实现把缓存速率毒化成 0，后续每次
+    // 元数据发布都带着 0 出去，卡片被永久判成暂停（真值纠正又被防抖饿死）。
+    // 发布副本的速率在 LXApplyNowPlayingInfo 里按发布态单独置 0。
     return MPNowPlayingPlaybackStatePaused;
   }
 }
@@ -1050,7 +1057,14 @@ static void LXReconcileNowPlayingCardNow(void) {
   BOOL hasInfo = NO;
   @synchronized (LXLyricLock()) { hasInfo = LXNowPlayingInfoCache.count > 0; }
   if (!hasInfo) {
-    // 没有卡片（会话已结束）：停表，不空转
+    // 缓存被清但会话/引擎还在（换歌 reset 迟到清缓存）：不能停表自杀，
+    // 否则探针与自愈全停、卡片永久「未在播放」。继续探针，JS 回传在播时
+    // 会重发元数据把缓存建回来；真无会话才停表。
+    if (LXNowPlayingHasPlaybackSession || LXNowPlayingEnginePlaying || LXAetherSessionActive) {
+      [[NSNotificationCenter defaultCenter] postNotificationName:LXNowPlayingTruthProbeNotificationName object:nil];
+      LXReportNowPlayingEngineTruthFromLifecycle();
+      return;
+    }
     LXStopNowPlayingReconcileTimer();
     return;
   }
@@ -1152,9 +1166,21 @@ static void LXApplyNowPlayingInfo(void) {
   @synchronized (LXLyricLock()) {
     MPNowPlayingInfoCenter *center = [MPNowPlayingInfoCenter defaultCenter];
     LXNowPlayingLastPublishAtMs = CACurrentMediaTime() * 1000.0;
-    center.nowPlayingInfo = LXNowPlayingInfoCache.count ? [LXNowPlayingInfoCache copy] : nil;
+    MPNowPlayingPlaybackState publishState = LXResolveNowPlayingPublishStateLocked();
+    if (LXNowPlayingInfoCache.count) {
+      NSMutableDictionary *publishInfo = [LXNowPlayingInfoCache mutableCopy];
+      if (publishState == MPNowPlayingPlaybackStatePaused) {
+        publishInfo[MPNowPlayingInfoPropertyPlaybackRate] = @0;
+      } else if (publishState == MPNowPlayingPlaybackStatePlaying) {
+        NSNumber *rate = [publishInfo[MPNowPlayingInfoPropertyPlaybackRate] isKindOfClass:[NSNumber class]]
+          ? publishInfo[MPNowPlayingInfoPropertyPlaybackRate] : nil;
+        if (rate == nil || rate.doubleValue <= 0) publishInfo[MPNowPlayingInfoPropertyPlaybackRate] = @1;
+      }
+      center.nowPlayingInfo = publishInfo;
+    } else {
+      center.nowPlayingInfo = nil;
+    }
     if (@available(iOS 13.0, *)) {
-      MPNowPlayingPlaybackState publishState = LXResolveNowPlayingPublishStateLocked();
       // 只在发布态变化时打点：本函数被歌词时钟高频调用，逐次打点会淹掉系统日志
       static MPNowPlayingPlaybackState lastLoggedPublishState = MPNowPlayingPlaybackStateUnknown;
       if (publishState != lastLoggedPublishState) {
@@ -1570,7 +1596,11 @@ static void LXReassertNowPlayingSession(NSString *reason) {
 // 它的状态不代表出声引擎（那个路径走 JS 探针回传 + JS 侧自身的发布）。
 static void LXReportNowPlayingEngineTruthFromLifecycle(void) {
   if (LXStreamingFlacOwnsAudioSession) return;
-  LXReportNowPlayingPlaybackTruth(LXNowPlayingEnginePlaying, @{});
+  // 只报正向真值：负向（已停）由 JS 探针（带用户意图）与显式 pause 发布
+  // 承担。此前每拍先报 lifecycle 的 NO、JS 探针随后报 YES，两方向交替
+  // 重置真值防抖计时，≥2s 纠正永远等不到，卡片永久停在错误态。
+  if (!LXNowPlayingEnginePlaying) return;
+  LXReportNowPlayingPlaybackTruth(YES, @{});
 }
 
 static void LXClearNowPlayingInfo(void) {
@@ -1595,19 +1625,38 @@ static void LXClearNowPlayingInfo(void) {
 }
 
 static void LXHandleTrackPlayerLifecycleNotification(NSNotification *notification) {
-  // TrackPlayer 动过音频会话（play/pause/reset/destroy…）：流式 FLAC 的「会话已接管」标记失效，
-  // 下次 openStream 必须重新接管（先停用再配置），否则可能出现「引擎在跑但没有音频输出」。
-  LXStreamingFlacOwnsAudioSession = NO;
   NSDictionary *userInfo = [notification.userInfo isKindOfClass:[NSDictionary class]] ? notification.userInfo : @{};
   NSString *event = [userInfo[@"event"] isKindOfClass:[NSString class]] ? userInfo[@"event"] : @"";
+  NSString *source = [userInfo[@"source"] isKindOfClass:[NSString class]] ? userInfo[@"source"] : @"";
   NSNumber *position = [userInfo[@"position"] isKindOfClass:[NSNumber class]] ? userInfo[@"position"] : nil;
+  BOOL isAether = [source isEqualToString:@"aether"];
+  // AE 接管期间 RNTP 的迟到生命周期（reset 清缓存 / state idle 打假真值 /
+  // endReceivingRemoteControlEvents）一律忽略：出声引擎是 AE，RNTP 状态
+  // 与卡片无关。切回 RNTP 前 JS 先 reset AE（idle 事件清 LXAetherSessionActive）。
+  if (!isAether && LXAetherSessionActive) return;
+  if (isAether && [event isEqualToString:@"state"]) {
+    NSString *aeState = [userInfo[@"state"] isKindOfClass:[NSString class]] ? userInfo[@"state"] : @"";
+    LXAetherSessionActive = !([aeState isEqualToString:@"idle"] || [aeState isEqualToString:@"stopped"]);
+  }
+  // TrackPlayer 动过音频会话（play/pause/reset/destroy…）：流式 FLAC 的「会话已接管」标记失效，
+  // 下次 openStream 必须重新接管（先停用再配置），否则可能出现「引擎在跑但没有音频输出」。
+  if (!isAether) LXStreamingFlacOwnsAudioSession = NO;
 
   // 引擎播放真值（原生侧、不依赖 JS）：只有 "state" 事件能声明「在播」，其余
   // （destroy / reset / stop / error）一律清掉。看门狗据此在 JS 链路无声时兜底纠正卡片。
   if ([event isEqualToString:@"state"]) {
     NSString *engineStateName = [userInfo[@"state"] isKindOfClass:[NSString class]] ? userInfo[@"state"] : @"";
     BOOL wasEnginePlaying = LXNowPlayingEnginePlaying;
-    LXNowPlayingEnginePlaying = [engineStateName isEqualToString:@"playing"];
+    if ([engineStateName isEqualToString:@"playing"]) {
+      LXNowPlayingEnginePlaying = YES;
+    } else if ([engineStateName isEqualToString:@"paused"] ||
+               [engineStateName isEqualToString:@"idle"] ||
+               [engineStateName isEqualToString:@"stopped"] ||
+               [engineStateName isEqualToString:@"ready"]) {
+      LXNowPlayingEnginePlaying = NO;
+    }
+    // loading/buffering：保持上一真值。缓冲不是暂停，把真值打成 NO 会让
+    // 看门狗/探针把卡片纠成暂停，恢复出声再纠回，状态来回翻。
     if (LXNowPlayingEnginePlaying && !wasEnginePlaying) {
       // 引擎刚进入播放：立即记一次真值（漂移起点），并在防抖窗口后补一刀 ——
       // 事件驱动比 3s 探针两拍（最坏 ~6s）快得多。典型场景：起播时 JS 的 play 发布
@@ -1874,6 +1923,15 @@ static void LXSetNowPlayingInfo(NSDictionary *metadata) {
       if (![effectiveRate isKindOfClass:[NSNumber class]] || effectiveRate.doubleValue <= 0) {
         info[MPNowPlayingInfoPropertyPlaybackRate] = @1;
       }
+    }
+    // JS 以正速率发布元数据 = 断言在播：内部态若还停在 Stopped/Paused
+    // （reset 清缓存后重发、play 发布丢失），直接对齐成 Playing 并恢复会话，
+    // 否则发布态被解析成 Paused、速率置 0，控制中心永久「未在播放」。
+    // 真暂停的元数据速率恒为 0，不受影响。
+    if (playbackRate != nil && playbackRate.doubleValue > 0 &&
+        LXNowPlayingState != MPNowPlayingPlaybackStatePlaying) {
+      LXNowPlayingState = MPNowPlayingPlaybackStatePlaying;
+      LXNowPlayingHasPlaybackSession = YES;
     }
     info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = info[MPNowPlayingInfoPropertyDefaultPlaybackRate] ?: LXNowPlayingDefaultPlaybackRateValue();
     // JS 以正速率发布 = 断言「当前正在播放」：解除可能残留的时钟冻结（hold）。

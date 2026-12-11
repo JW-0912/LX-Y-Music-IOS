@@ -12,7 +12,7 @@ import playerState from '@/store/player/state'
 import settingState from '@/store/setting/state'
 import { onNowPlayingTruthProbe, onPlayerPosition, onPlayerSeeked } from '@/utils/nativeModules/utils'
 import { reanchorNowPlayingLyric, reportNowPlayingBridgeFailure, reportNowPlayingPlaybackTruth } from '@/utils/nativeModules/nowPlaying'
-import { syncNowPlayingState } from '@/core/player/nowPlaying'
+import { syncNowPlayingMetadata, syncNowPlayingState } from '@/core/player/nowPlaying'
 import { AppState, Platform } from 'react-native'
 // UI 平滑时钟：仅服务于逐字歌词高亮与歌词连续滚动的每帧插值，
 // 不参与歌词行同步（行高亮已交由歌词引擎内部 ticker 驱动）。
@@ -436,7 +436,7 @@ export default () => {
         // 未验证 seek 兑现：标记在、经历过缓冲、未过期 → 在已成熟的引擎上把
         // seek 无条件重发一次（不看出声回拉的偏差判定，盲区正是它测不出的
         // 那种偏差）。重发走与回拉相同的布防/重锚路径；标记只兑现一次。
-        if (pendingSeekVerify != null && pendingSeekVerify.musicId == musicId && pendingSeekVerify.sawBuffering && Date.now() - pendingSeekVerify.armedAt < 15000) {
+        if (event.driver != 'aether' && pendingSeekVerify != null && pendingSeekVerify.musicId == musicId && pendingSeekVerify.sawBuffering && Date.now() - pendingSeekVerify.armedAt < 15000) {
           const verifyTarget = pendingSeekVerify.target
           pendingSeekVerify = null
           void setCurrentTime(verifyTarget).then((targetPosition) => {
@@ -478,7 +478,7 @@ export default () => {
         // 新鲜度守卫：playing 事件丢失时 restorePlayTime 会滞留（探针已自愈行级），
         // 迟到的 playing 若还拿陈旧意图做偏差比较，会把音频拉回早已过去的旧目标——
         // 意图超过 15s 一律作废（正常 seek 的 playing 都在秒级到达）。
-        if (resumeTime != null && pullBackCount < 3 && Date.now() - lastSeekIntentAt < 15000) {
+        if (event.driver != 'aether' && resumeTime != null && pullBackCount < 3 && Date.now() - lastSeekIntentAt < 15000) {
           void getPosition().then((position) => {
             if (!playerState.isPlay || playerState.musicInfo.id != musicId) return
             const currentMusicInfo = playerState.playMusicInfo.musicInfo
@@ -676,6 +676,9 @@ export default () => {
     return current + Math.min(step, remaining / 2)
   }
   const startBuffering = () => {
+    // AE 远程流缓冲靠引擎自己恢复；看门狗 3s 探测 seek + 出声回拉会在
+    // 续播/seek 缓冲中途再打一发 seek，缓冲重启、卡更久。AE 不走探测。
+    if (isAetherActive()) return
     if (mediaBuffer.timeout != null) return
     const track = playerState.musicInfo.id
     if (!track) return
@@ -1049,6 +1052,9 @@ export default () => {
     void (async() => {
       const engineState = await getPlaybackEngineState()
       if (engineState === 'playing') {
+        // 缓存可能已被换歌 reset 迟到事件清掉：真值回传只纠状态、建不回
+        // 元数据，控制中心会永久「未在播放」。探针确认在播时顺手重发元数据。
+        syncNowPlayingMetadata(true)
         const stamped = await getPositionStamped().catch(() => null)
         await reportNowPlayingPlaybackTruth(true, {
           elapsedTime: stamped?.position ?? playerState.progress.nowPlayTime,

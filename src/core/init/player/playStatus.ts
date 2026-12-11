@@ -1,6 +1,7 @@
 // import { LIST_ID_LOVE } from '@/config/constant'
 
 import { syncNowPlayingMetadata, syncNowPlayingState } from '@/core/player/nowPlaying'
+import { getPlaybackEngineState } from '@/plugins/player/utils'
 import playerState from '@/store/player/state'
 
 export default () => {
@@ -48,6 +49,11 @@ export default () => {
   }
   const handlePause = () => {
     void (async() => {
+      // buffering 也会发 app_event.pause（waiting 语义）：那不是用户暂停，
+      // 把卡片发布成暂停会让灵动岛/控制中心在续播、seek 缓冲时翻成暂停
+      // 甚至消失。引擎仍在 buffering/loading 时不发布暂停态。
+      const engineState = await getPlaybackEngineState().catch(() => null)
+      if (engineState === 'buffering' || engineState === 'loading') return
       await syncNowPlayingState('pause')
       // if (buttons.empty) buttons.empty = false
       if (!buttons.play) return

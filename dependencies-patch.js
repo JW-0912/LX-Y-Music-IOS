@@ -80,6 +80,7 @@ public class RNTrackPlayer: RCTEventEmitter {
         var userInfo = extra
         let lifecycleState = state ?? player.playerState
         userInfo["event"] = event
+        userInfo["source"] = "trackPlayer"
         userInfo["state"] = lifecycleStateName(lifecycleState)
         userInfo["position"] = position ?? player.currentTime
         userInfo["rate"] = rate ?? player.rate

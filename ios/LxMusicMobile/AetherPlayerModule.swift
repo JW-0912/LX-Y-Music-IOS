@@ -212,7 +212,7 @@ final class AetherPlayerModule: RCTEventEmitter {
     NotificationCenter.default.post(
       name: Notification.Name("LXTrackPlayerLifecycle"),
       object: nil,
-      userInfo: ["event": "state", "state": state]
+      userInfo: ["event": "state", "state": state, "source": "aether"]
     )
   }
 
@@ -243,6 +243,10 @@ final class AetherPlayerModule: RCTEventEmitter {
     case .playing, .paused:
       fileLoaded = true
       emitStateIfChanged(mapState(state))
+      // 暂停时 AE 的 AVPlayer Now Playing 会话会被系统撤下（灵动岛直接消失、
+      // 控制中心变「未在播放」），而 AppDelegate 手写中心与它抢同一张卡。
+      // 每次播放/暂停都把已暂存身份重喂 AE 会话，暂停态也保留卡片。
+      MainActor.assumeIsolated { self.restageNowPlayingIdentity() }
   case .seeking:
       // A seek in flight is NOT buffering. Mapping .seeking to "buffering"
       // made every seek run the full network-buffering cascade on the JS
@@ -601,6 +605,18 @@ final class AetherPlayerModule: RCTEventEmitter {
       engine.ownsAudioNowPlaying = enabled.boolValue
       resolve(nil)
     }
+  }
+
+  @MainActor private func restageNowPlayingIdentity() {
+    guard let engine, !nowPlayingTitle.isEmpty else { return }
+    var info: [String: Any] = [
+      MPMediaItemPropertyTitle: nowPlayingTitle,
+      MPMediaItemPropertyArtist: nowPlayingArtist,
+    ]
+    if let nowPlayingArtwork {
+      info[MPMediaItemPropertyArtwork] = nowPlayingArtwork
+    }
+    engine.setAudioNowPlayingInfo(info)
   }
 
   // Stage the same identity JS writes to MPNowPlayingInfoCenter into AE, so
