@@ -881,6 +881,7 @@ export const handleGetOnlineMusicUrl = async({
   if (cachedUrl && !isRefresh) {
     userApiLog.info('[在线播放] 命中缓存，直接返回播放地址')
     userApiLog.info('[在线播放] ========== 获取成功 ==========')
+    playerActions.setFetchSourceText(`${musicInfo.source} 平台 · 缓存链接 · ${targetQuality}`)
     return { url: cachedUrl, musicInfo, quality: targetQuality, isFromCache: true, verified: undefined }
   }
 
