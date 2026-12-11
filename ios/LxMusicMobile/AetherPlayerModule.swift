@@ -91,6 +91,9 @@ final class AetherPlayerModule: RCTEventEmitter {
   private var nowPlayingGeneration = 0
   private var nowPlayingArtworkURL: String?
   private var nowPlayingArtwork: MPMediaItemArtwork?
+  private var nowPlayingArtworkLoadingURL: String?
+  private var nowPlayingTitle = ""
+  private var nowPlayingArtist = ""
 
   // MARK: - RCTEventEmitter
 
@@ -200,10 +203,24 @@ final class AetherPlayerModule: RCTEventEmitter {
     }
   }
 
+  // AE 播放时 TrackPlayer 已 reset，不再产生 LXTrackPlayerLifecycle 事件，
+  // AppDelegate 的 LXNowPlayingEnginePlaying 恒为 NO：看门狗每 3s 用这个假
+  // 真值把卡片纠正成暂停，JS 探针再纠回播放，灵动岛/控制中心状态来回翻。
+  // AE 状态变化时发同一通知喂真值（不带 position/rate，避免用陈旧位置重锚
+  // 歌词时钟；AppDelegate 对无 position 的 state 只更新真值与时钟冻结标志）。
+  private func postLifecycleState(_ state: String) {
+    NotificationCenter.default.post(
+      name: Notification.Name("LXTrackPlayerLifecycle"),
+      object: nil,
+      userInfo: ["event": "state", "state": state]
+    )
+  }
+
   private func emitStateIfChanged(_ state: String) {
     guard state != lastEmittedState else { return }
     lastEmittedState = state
     currentState = state
+    postLifecycleState(state)
     sendAetherEvent([
       "type": "state",
       "state": state,
@@ -218,6 +235,7 @@ final class AetherPlayerModule: RCTEventEmitter {
       fileLoaded = false
       lastEmittedState = nil
       currentState = "loading"
+      postLifecycleState("loading")
       sendAetherEvent([
         "type": "state", "state": "loading",
         "position": lastKnownPosition, "duration": lastKnownDuration,
@@ -239,6 +257,7 @@ final class AetherPlayerModule: RCTEventEmitter {
       fileLoaded = false
       lastEmittedState = nil
       currentState = "stopped"
+      postLifecycleState("stopped")
       // Position at the end is the duration; mpv reported lastKnownPosition.
       lastKnownPosition = lastKnownDuration > 0 ? lastKnownDuration : lastKnownPosition
       sendAetherEvent([
@@ -250,6 +269,7 @@ final class AetherPlayerModule: RCTEventEmitter {
       fileLoaded = false
       lastEmittedState = nil
       currentState = "paused"
+      postLifecycleState("paused")
       sendAetherEvent([
         "type": "error", "message": message, "state": "paused",
         "position": lastKnownPosition, "duration": lastKnownDuration,
@@ -595,9 +615,18 @@ final class AetherPlayerModule: RCTEventEmitter {
     rejecter reject: @escaping RCTPromiseRejectBlock
   ) {
     Task { @MainActor in
-      // 逐行歌词更新传空 artwork：不递增世代（否则取消在途封面下载），保留已暂存封面
-      if !artwork.isEmpty { self.nowPlayingGeneration += 1 }
+      // 逐行歌词更新每行都带同一 artwork URL 调用本函数。旧逻辑每次都递增
+      // 世代：在途封面下载完成时世代已变、结果被丢弃，下一行又重新下载，
+      // 歌词行间隔短于下载耗时时封面永远下不完（灵动岛/控制中心无封面）。
+      // 只有 URL 真正变化才递增世代；同 URL 已缓存或下载中直接复用。
+      let artworkChanged = !artwork.isEmpty
+        && artwork != self.nowPlayingArtworkURL
+        && artwork != self.nowPlayingArtworkLoadingURL
+      if artworkChanged { self.nowPlayingGeneration += 1 }
       let generation = self.nowPlayingGeneration
+      let sameTitle = title == self.nowPlayingTitle
+      self.nowPlayingTitle = title
+      self.nowPlayingArtist = artist
       let engine: AetherEngine
       do {
         engine = try self.ensureEngine()
@@ -609,7 +638,7 @@ final class AetherPlayerModule: RCTEventEmitter {
         MPMediaItemPropertyTitle: title,
         MPMediaItemPropertyArtist: artist,
       ]
-      if (artwork.isEmpty || artwork == self.nowPlayingArtworkURL),
+      if ((artwork.isEmpty && sameTitle) || artwork == self.nowPlayingArtworkURL),
          let cachedArtwork = self.nowPlayingArtwork {
         info[MPMediaItemPropertyArtwork] = cachedArtwork
         engine.setAudioNowPlayingInfo(info)
@@ -618,20 +647,29 @@ final class AetherPlayerModule: RCTEventEmitter {
       }
       engine.setAudioNowPlayingInfo(info)
       resolve(nil)
-      guard !artwork.isEmpty, let artworkURL = URL(string: artwork) else { return }
+      // 同 URL 下载已在途：等它完成暂存，不要重复下载/取消
+      guard artworkChanged, let artworkURL = URL(string: artwork) else { return }
+      self.nowPlayingArtworkLoadingURL = artwork
       var request = URLRequest(url: artworkURL)
       request.setValue(
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
         forHTTPHeaderField: "User-Agent"
       )
-      guard let (data, _) = try? await URLSession.shared.data(for: request),
-            generation == self.nowPlayingGeneration,
-            let image = UIImage(data: data) else { return }
+      let downloaded = try? await URLSession.shared.data(for: request)
+      // 下载失败/图片无效：清掉在途标记，下一行歌词更新会重试（旧逻辑失败
+      // 后无任何重试入口，封面整首缺失）
+      guard generation == self.nowPlayingGeneration else { return }
+      self.nowPlayingArtworkLoadingURL = nil
+      guard let (data, _) = downloaded, let image = UIImage(data: data) else { return }
       let artworkItem = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
       self.nowPlayingArtworkURL = artwork
       self.nowPlayingArtwork = artworkItem
-      var updatedInfo = info
-      updatedInfo[MPMediaItemPropertyArtwork] = artworkItem
+      // 用最新暂存的标题/歌手（下载期间歌词已换行，info 里的是旧行）
+      var updatedInfo: [String: Any] = [
+        MPMediaItemPropertyTitle: self.nowPlayingTitle,
+        MPMediaItemPropertyArtist: self.nowPlayingArtist,
+        MPMediaItemPropertyArtwork: artworkItem,
+      ]
       engine.setAudioNowPlayingInfo(updatedInfo)
     }
   }
