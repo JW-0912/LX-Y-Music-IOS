@@ -69,8 +69,11 @@ const structuralReasons = ({ native, jsProgress, jsNowPlaying, jsUtils, jsInit, 
   if (!reconcile) {
     reasons.push('找不到 LXReconcileNowPlayingCardNow')
   } else {
-    if (!/if \(!hasInfo\) \{[\s\S]{0,200}?LXStopNowPlayingReconcileTimer\(\);\s*return;\s*\}/.test(reconcile)) {
-      reasons.push('看门狗没有「无卡片即停表」的早退（探针会在没有卡片时继续发）')
+    // 无 cache 分两种：会话/引擎/AE 还在（换歌 reset 迟到清缓存）→ 继续探针 +
+    // 原生兜底自愈（JS 回传在播时重发元数据建回缓存），不许停表自杀；
+    // 真无会话才停表（探针不在空闲时空发）。
+    if (!/if \(!hasInfo\) \{[\s\S]{0,600}?if \(LXNowPlayingHasPlaybackSession \|\| LXNowPlayingEnginePlaying \|\| LXAetherSessionActive\) \{[\s\S]{0,300}?postNotificationName:LXNowPlayingTruthProbeNotificationName[\s\S]{0,200}?LXReportNowPlayingEngineTruthFromLifecycle\(\);\s*return;\s*\}\s*LXStopNowPlayingReconcileTimer\(\);\s*return;\s*\}/.test(reconcile)) {
+      reasons.push('看门狗无卡片早退不对（会话还在时停表会让卡片永久未在播放；真无会话不停表探针会空发）')
     }
     if (!/postNotificationName:LXNowPlayingTruthProbeNotificationName object:nil/.test(reconcile)) {
       reasons.push('看门狗没有发引擎真值探针（漂移检测仍只比对同源的 App 侧状态）')
@@ -120,18 +123,28 @@ const structuralReasons = ({ native, jsProgress, jsNowPlaying, jsUtils, jsInit, 
     reasons.push('真值纠正日志没有带 rateStuck / cachedRate（下一次真机日志无法一眼归因速率卡 0）')
   }
   // —— 单一媒体会话所有者（2026-10-06 重构）——
-  // ① nowPlayingInfo 只能有一个写入点，且任何路径都不许「置空」它：
-  //    置空 = 让系统拆掉这份媒体会话 —— 屏幕上的卡片会停在最后一张快照
-  //    （典型：暂停图标 + 0:00），之后任何重发都改不动，只有重建会话才恢复。
-  const writeCount = (native.match(/center\.nowPlayingInfo =(?!=)/g) || []).length
-  if (writeCount !== 1) {
-    reasons.push(`nowPlayingInfo 的写入点必须唯一（当前 ${writeCount} 处）：多写入者互相覆盖会让卡片状态不可控`)
+  // ① nowPlayingInfo 只能经 LXApplyNowPlayingInfo 一个漏斗写入，且除「空缓存」
+  //    分支外任何路径都不许「置空」它：置空 = 让系统拆掉这份媒体会话 ——
+  //    屏幕上的卡片会停在最后一张快照（典型：暂停图标 + 0:00），之后任何
+  //    重发都改不动，只有重建会话才恢复。漏斗内两处赋值（有缓存写发布副本 /
+  //    空缓存写 nil）是同一写入点的两个分支，不是两个写入者。
+  const applyFn = windowBetween(native, 'static void LXApplyNowPlayingInfo(void) {', 'static void LXBeginReceivingRemoteControlEvents', 2500)
+  const writeCount = (native.match(/\.nowPlayingInfo =(?!=)/g) || []).length
+  const funnelWriteCount = (applyFn.match(/\.nowPlayingInfo =(?!=)/g) || []).length
+  if (writeCount !== funnelWriteCount || funnelWriteCount !== 2) {
+    reasons.push(`nowPlayingInfo 写入必须只在 LXApplyNowPlayingInfo 漏斗内（全文件 ${writeCount} 处、漏斗内 ${funnelWriteCount} 处）：漏斗外写入/置空会拆会话或互相覆盖，卡片状态不可控`)
   }
-  if (/center\.nowPlayingInfo = nil;/.test(native)) {
-    reasons.push('存在置空 nowPlayingInfo 的路径（= 让系统拆掉媒体会话，卡片会停在最后一张快照且无法被重发改动）')
+  const nilCount = (native.match(/\.nowPlayingInfo = nil;/g) || []).length
+  if (nilCount !== 1) {
+    reasons.push(`置空 nowPlayingInfo 只能有空缓存一处（当前 ${nilCount} 处）：多余置空 = 让系统拆掉媒体会话，卡片停在最后一张快照且无法被重发改动`)
   }
-  if (!/center\.nowPlayingInfo = LXNowPlayingInfoCache\.count \? \[LXNowPlayingInfoCache copy\] : nil;/.test(native)) {
-    reasons.push('唯一写入点不是「按缓存发布、只有空缓存才 nil」的漏斗（LXApplyNowPlayingInfo）')
+  if (!/if \(LXNowPlayingInfoCache\.count\) \{\s*NSMutableDictionary \*publishInfo = \[LXNowPlayingInfoCache mutableCopy\];[\s\S]{0,600}?center\.nowPlayingInfo = publishInfo;\s*\} else \{\s*center\.nowPlayingInfo = nil;\s*\}/.test(applyFn)) {
+    reasons.push('漏斗不是「有缓存写发布副本、只有空缓存才 nil」（LXApplyNowPlayingInfo）')
+  }
+  // 发布副本按发布态修速率（paused→0 / playing 且速率≤0→1），不写回 cache 毒化
+  if (!/if \(publishState == MPNowPlayingPlaybackStatePaused\) \{\s*publishInfo\[MPNowPlayingInfoPropertyPlaybackRate\] = @0;/.test(applyFn) ||
+      !/publishInfo\[MPNowPlayingInfoPropertyPlaybackRate\] = @1;/.test(applyFn)) {
+    reasons.push('漏斗发布副本没有按发布态修速率（paused 须 0 防外推、playing 速率≤0 须补 1 防判暂停）')
   }
   // ② RNTP/SwiftAudioEx 不得再写/清同一份信息（否则就是本 App 之外的第二写入者）
   if (!/单一媒体会话所有者[\s\S]{0,900}?_ = metadata/.test(patches)) {
@@ -203,8 +216,17 @@ const structuralReasons = ({ native, jsProgress, jsNowPlaying, jsUtils, jsInit, 
   if (!lifecycle) {
     reasons.push('找不到 LXHandleTrackPlayerLifecycleNotification')
   } else {
-    if (!/LXNowPlayingEnginePlaying = \[engineStateName isEqualToString:@"playing"\];/.test(lifecycle)) {
-      reasons.push('生命周期事件没有记录「引擎在播」真值（原生兜底没有数据源）')
+    // 真值记录：playing→YES；paused/idle/stopped/ready→NO；loading/buffering
+    // 保持上一真值（缓冲不是暂停，打成 NO 会让卡片来回翻）。AE 接管期间
+    // RNTP 迟到事件整体忽略（来源闸门），不许清卡/打假真值。
+    if (!/if \(!isAether && LXAetherSessionActive\) return;/.test(lifecycle)) {
+      reasons.push('AE 接管期间没有忽略 RNTP 迟到生命周期事件（reset 清卡、idle 打假真值，控制中心永久未在播放）')
+    }
+    if (!/if \(\[engineStateName isEqualToString:@"playing"\]\) \{\s*LXNowPlayingEnginePlaying = YES;\s*\} else if \(\[engineStateName isEqualToString:@"paused"\] \|\|[\s\S]{0,300}?\[engineStateName isEqualToString:@"ready"\]\) \{\s*LXNowPlayingEnginePlaying = NO;\s*\}/.test(lifecycle)) {
+      reasons.push('生命周期事件没有按 playing/paused/idle/stopped/ready 记录「引擎在播」真值（原生兜底没有数据源）')
+    }
+    if (/LXNowPlayingEnginePlaying = \[engineStateName isEqualToString:@"playing"\];/.test(lifecycle)) {
+      reasons.push('引擎真值退回无条件赋值（loading/buffering 会把真值打成 NO，卡片在缓冲期翻成暂停）')
     }
     if (!/\[event isEqualToString:@"stop"\] \|\| \[event isEqualToString:@"error"\]\) \{[\s\S]{0,220}?LXNowPlayingEnginePlaying = NO;/.test(lifecycle)) {
       reasons.push('destroy/reset/stop/error 没有清掉引擎真值（引擎真值会一直停在「在播」）')
@@ -214,8 +236,14 @@ const structuralReasons = ({ native, jsProgress, jsNowPlaying, jsUtils, jsInit, 
   if (!fallback) {
     reasons.push('缺少 LXReportNowPlayingEngineTruthFromLifecycle（JS 停摆时无人纠正卡片）')
   } else {
-    if (!/LXReportNowPlayingPlaybackTruth\(LXNowPlayingEnginePlaying, @\{\}\);/.test(fallback)) {
-      reasons.push('原生兜底只喂「在播」一个方向（引擎已停而卡片仍显示播放时不会被纠正）')
+    // 只喂正向真值：负向（已停）由 JS 探针（带用户意图）与显式 pause 发布承担。
+    // 双向喂入会与 JS 探针交替重置 ≥2s 防抖计时，纠正永远等不到。
+    if (!/if \(!LXNowPlayingEnginePlaying\) return;\s*LXReportNowPlayingPlaybackTruth\(YES, @\{\}\);/.test(fallback)) {
+      reasons.push('原生兜底必须只喂正向真值（双向喂入与 JS 探针交替重置防抖，卡片永久停在错误态）')
+    }
+    if (/LXReportNowPlayingPlaybackTruth\(LXNowPlayingEnginePlaying, @\{\}\);/.test(fallback) ||
+        /LXReportNowPlayingPlaybackTruth\(NO, @\{\}\);/.test(fallback)) {
+      reasons.push('原生兜底在喂负向真值（与 JS 探针交替重置防抖，纠正永远等不到）')
     }
     if (!/if \(LXStreamingFlacOwnsAudioSession\) return;/.test(fallback)) {
       reasons.push('原生兜底没有排除 nativeFlac 接管期（那时 TrackPlayer 已 reset，状态不代表出声引擎）')
@@ -397,10 +425,11 @@ const models = [
       const card = converge(true)
       return !jsAlive && card.rate === 1 && card.elapsedFresh === true
     })()],
-  ['修复后：引擎已停而卡片仍显示播放（暂停发布丢失、无 JS 参与）→ 原生真值双向纠正 ≤3s',
+  ['修复后：引擎已停而卡片仍显示播放 → JS 探针（带用户意图）负向纠正；原生兜底只喂正向不打架',
     (() => {
-      const truth = (enginePlaying, internal) => (enginePlaying === internal) ? 'ok' : 'drift-detected'
-      return truth(false, true) === 'drift-detected' && truth(true, false) === 'drift-detected'
+      const r = simulate({ engine: () => 'paused', userIntentPlaying: false, probes: 5, internalStart: 'playing' })
+      const nativeOnly = simulate({ engine: () => 'paused', userIntentPlaying: false, probes: 5, internalStart: 'playing', truthSource: 'native' })
+      return r.state === 'paused' && r.fixedAtMs === PROBE_MS && nativeOnly.fixedAtMs === null
     })()],
   ['反例：无真值链路 + 速率停在 0（无歌词歌）→ 卡片永久暂停态、进度条冻住',
     (() => { const r = modelRateStuck({ truthAvailable: false, probes: 10 }); return r.rate === 0 && r.fixedAtMs === null })()],
@@ -434,14 +463,14 @@ const tamperCases = [
   ['拿掉 ≥2s 防抖', ({ native }) => ({ native: native.replace('if (nowMs - LXNowPlayingTruthDriftSinceMs < 2000.0) return;', '') }), '防抖'],
   ['封面链路恢复「置空再重发」', ({ native }) => ({ native: native.replace('    LXApplyNowPlayingInfo();\n    // 部分音源封面在播放中途才就绪', '    [MPNowPlayingInfoCenter defaultCenter].nowPlayingInfo = nil;\n    LXApplyNowPlayingInfo();\n    // 部分音源封面在播放中途才就绪') }), '置空'],
   ['回传口径改成「以 App 侧状态为准」', ({ jsProgress }) => ({ jsProgress: jsProgress.replace('if (engineState === \'playing\') {', 'if (true) {') }), '引擎确认 playing'],
-  ['拿掉原生兜底真值喂入', ({ native }) => ({ native: native.replace('  LXReportNowPlayingEngineTruthFromLifecycle();\n', '') }), '原生兜底真值'],
+  ['拿掉原生兜底真值喂入', ({ native }) => ({ native: native.replace(/LXReportNowPlayingEngineTruthFromLifecycle\(\);/g, '') }), '原生兜底真值'],
   ['拿掉「引擎在播但速率 ≤ 0」判定', ({ native }) => ({ native: native.replace('  BOOL rateStuck = isPlaying && (cachedRate == nil || cachedRate.doubleValue <= 0);\n', '') }), '速率'],
   ['拿掉引擎进入播放的事件驱动补刀', ({ native }) => ({ native: native.replace('    if (LXNowPlayingEnginePlaying && !wasEnginePlaying) {\n', '    if (false) {\n') }), '事件驱动'],
   ['会话重绑里加回置空（拆会话）', ({ native }) => ({ native: native.replace('  LXActivateAudioSessionForPlayback();\n  LXBeginReceivingRemoteControlEvents();\n  LXReinstallRemoteCommandHandlers();', '  [MPNowPlayingInfoCenter defaultCenter].nowPlayingInfo = nil;\n  LXActivateAudioSessionForPlayback();\n  LXBeginReceivingRemoteControlEvents();\n  LXReinstallRemoteCommandHandlers();') }), '置空'],
   ['拿掉回前台的会话重绑', ({ native }) => ({ native: native.replace('        LXReassertNowPlayingSession(@"foreground");\n', '') }), '回前台'],
   ['拿掉元数据发布的速率 0 守卫', ({ native }) => ({ native: native.replace('    if (LXNowPlayingEnginePlaying && LXNowPlayingState == MPNowPlayingPlaybackStatePlaying) {\n', '    if (false) {\n') }), '守卫'],
   ['拿掉「JS 静默才接管」的门槛', ({ native }) => ({ native: native.replace('    BOOL jsSilent = LXNowPlayingLastPublishAtMs <= 0 || sincePublishMs > 5000.0;', '    BOOL jsSilent = NO;') }), '静默'],
-  ['原生真值退回「只喂在播方向」', ({ native }) => ({ native: native.replace('  LXReportNowPlayingPlaybackTruth(LXNowPlayingEnginePlaying, @{});', '  if (!LXNowPlayingEnginePlaying) return;\n  LXReportNowPlayingPlaybackTruth(YES, @{});') }), '只喂「在播」'],
+  ['原生真值改回双向喂入（负向与 JS 探针交替重置防抖）', ({ native }) => ({ native: native.replace('  if (!LXNowPlayingEnginePlaying) return;\n  LXReportNowPlayingPlaybackTruth(YES, @{});', '  LXReportNowPlayingPlaybackTruth(LXNowPlayingEnginePlaying, @{});') }), '只喂正向真值'],
   ['FLAC 引擎未激活时仍去触达原生模块（AVPlayer 路径每次换歌）', ({ nativeFlacJs }) => ({ nativeFlacJs: nativeFlacJs.replace("  if (mode == 'none' && !trackId) return\n", '') }), '引擎未激活即早退'],
   ['原生 FLAC reset 再动一次遥控事件接收', ({ native }) => ({ native: native.replace('  // ⚠️ 不在此处 LXEndReceivingRemoteControlEvents()（单一所有者，2026-10-06 重构）：', '  LXEndReceivingRemoteControlEvents();\n  // (tampered)') }), '跨模块越界'],
   ['拿掉播放设置里的自检入口', ({ jsPlayerSettings }) => ({ jsPlayerSettings: jsPlayerSettings.replace('      <CardSelfCheck />\n', '') }), '播放设置页没有注册'],

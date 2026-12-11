@@ -57,8 +57,15 @@ const structuralReasons = (src) => {
   const lifecycle = windowBetween(src, 'static void LXHandleTrackPlayerLifecycleNotification(NSNotification *notification) {', 'static void LXHandleNowPlayingInterruptionBegan', 1500)
   if (!lifecycle) {
     reasons.push('找不到 LXHandleTrackPlayerLifecycleNotification（TrackPlayer 生命周期入口）')
-  } else if (!/LXStreamingFlacOwnsAudioSession = NO;/.test(lifecycle)) {
-    reasons.push('TrackPlayer 生命周期事件没有让归属标记失效（切回 FLAC 时可能没有音频输出）')
+  } else {
+    // AE 接管期间 RNTP 迟到事件先被来源闸门整体忽略（不许清卡/打假真值）；
+    // 非 AE 来源（TrackPlayer 真动过会话）才让归属标记失效。
+    if (!/if \(!isAether && LXAetherSessionActive\) return;/.test(lifecycle)) {
+      reasons.push('AE 接管期间没有忽略 RNTP 迟到生命周期事件（reset 会清卡、idle 会打假真值）')
+    }
+    if (!/if \(!isAether\) LXStreamingFlacOwnsAudioSession = NO;/.test(lifecycle)) {
+      reasons.push('TrackPlayer 生命周期事件没有让归属标记失效（切回 FLAC 时可能没有音频输出）')
+    }
   }
 
   return reasons
@@ -102,7 +109,7 @@ try {
     tamper1 = r.some((x) => x.includes('仍无条件 setActive:NO'))
     tamper1Detail = tamper1 ? '已拦下' : `未拦下（reasons=${JSON.stringify(r)}）`
   }
-  const t2 = SRC.replace('  LXStreamingFlacOwnsAudioSession = NO;\n  NSDictionary *userInfo = [notification.userInfo', '  NSDictionary *userInfo = [notification.userInfo')
+  const t2 = SRC.replace('  if (!isAether) LXStreamingFlacOwnsAudioSession = NO;\n', '')
   if (t2 === SRC) {
     tamper2Detail = '找不到可 tamper 的生命周期锚点'
   } else {

@@ -20,6 +20,8 @@
  *
  * 修法：有曲目上下文（cache 非空）时不要把 stopped 写给系统，按 paused + 速率 0 发布，
  * 卡片保持可交互（按播放键即续播）；真正没有曲目（cache 空）时才写 stopped 交还会话。
+ * 速率 0 只写发布副本（LXApplyNowPlayingInfo 的 publishInfo），绝不写回 cache ——
+ * 写回会把缓存速率毒化成 0，后续每次元数据发布都带 0，卡片被永久判成暂停。
  *
  * 运行：node scripts/sim-post-install-card-interactive.js
  * 退出码：全部通过 0，否则 1。
@@ -54,17 +56,24 @@ const structuralReasons = (src) => {
     if (!/center\.playbackState = publishState;/.test(applyFn)) {
       reasons.push('解析出的发布态没有真正写给系统')
     }
+    // 速率 0 写在发布副本上：paused 发布不外推进度，且不毒化 cache
+    if (!/if \(publishState == MPNowPlayingPlaybackStatePaused\) \{\s*publishInfo\[MPNowPlayingInfoPropertyPlaybackRate\] = @0;/.test(applyFn)) {
+      reasons.push('按 paused 发布时没有把发布副本速率写 0（系统会继续按旧速率外推进度条）')
+    }
+    if (/LXNowPlayingInfoCache\[MPNowPlayingInfoPropertyPlaybackRate\] = @0;/.test(applyFn)) {
+      reasons.push('把速率 0 写回 cache（毒化缓存：后续元数据发布都带 0，卡片永久判成暂停）')
+    }
   }
 
-  const resolver = windowBetween(src, 'static MPNowPlayingPlaybackState LXResolveNowPlayingPublishStateLocked(void) {', 'static void LXApplyNowPlayingInfo(void) {', 1200)
+  const resolver = windowBetween(src, 'static MPNowPlayingPlaybackState LXResolveNowPlayingPublishStateLocked(void) {', '// —— 卡片收敛看门狗', 1200)
   if (!resolver) {
     reasons.push('找不到 LXResolveNowPlayingPublishStateLocked（有曲目时不得发布 stopped）')
   } else {
     if (!/LXNowPlayingState != MPNowPlayingPlaybackStateStopped \|\| LXNowPlayingInfoCache\.count == 0\) return LXNowPlayingState;/.test(resolver)) {
       reasons.push('解析条件不对：只应在「内部态 stopped 且 cache 非空」时改写发布态')
     }
-    if (!/MPNowPlayingInfoPropertyPlaybackRate\] = @0;/.test(resolver)) {
-      reasons.push('按 paused 发布时没有把速率写 0（系统会继续按旧速率外推进度条）')
+    if (/LXNowPlayingInfoCache\[MPNowPlayingInfoPropertyPlaybackRate\] = @0;/.test(resolver)) {
+      reasons.push('解析器把速率 0 写回 cache（毒化缓存：后续元数据发布都带 0，卡片永久判成暂停）')
     }
     if (!/return MPNowPlayingPlaybackStatePaused;/.test(resolver)) {
       reasons.push('没有改成 paused 发布（卡片仍不可交互）')
@@ -119,11 +128,28 @@ try {
   tamperDetail = `异常: ${err.message}`
 }
 
+// 反例自检 2：拿掉发布副本的速率置 0 → 结构不变量必须报错
+let tamper2Caught = false
+let tamper2Detail = ''
+try {
+  const tampered = SRC.replace('        publishInfo[MPNowPlayingInfoPropertyPlaybackRate] = @0;\n', '')
+  if (tampered === SRC) {
+    tamper2Detail = '找不到可 tamper 的锚点（publishInfo 速率置 0）'
+  } else {
+    const reasons = structuralReasons(tampered)
+    tamper2Caught = reasons.some((r) => r.includes('发布副本速率写 0'))
+    tamper2Detail = tamper2Caught ? '已拦下' : `未拦下（reasons=${JSON.stringify(reasons)}）`
+  }
+} catch (err) {
+  tamper2Detail = `异常: ${err.message}`
+}
+
 console.log('行为模型')
 for (const [name, ok] of models) console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}`)
 console.log('')
 console.log('反例自检')
 console.log(`${tamperCaught ? 'PASS' : 'FAIL'}  把发布态改回直写内部态 —— ${tamperDetail}`)
+console.log(`${tamper2Caught ? 'PASS' : 'FAIL'}  拿掉发布副本速率置 0 —— ${tamper2Detail}`)
 
 if (realReasons.length) {
   console.error(`\nFAIL  装完即用卡片契约未通过（${realReasons.length} 项）：`)
@@ -131,9 +157,9 @@ if (realReasons.length) {
 }
 const failedModels = models.filter(([, ok]) => !ok)
 if (failedModels.length) console.error(`\nFAIL  行为模型未通过（${failedModels.length} 例）`)
-if (failedModels.length || realReasons.length || !tamperCaught) {
+if (failedModels.length || realReasons.length || !tamperCaught || !tamper2Caught) {
   console.error('\nFAIL  装完 App 后卡片可交互契约未通过')
   process.exit(1)
 }
-console.log(`\nPASS  装完 App 后卡片可交互（结构不变量 6 项 + 行为模型 ${models.length} 例 + 反例 1 例）`)
+console.log(`\nPASS  装完 App 后卡片可交互（结构不变量 6 项 + 行为模型 ${models.length} 例 + 反例 2 例）`)
 process.exit(0)

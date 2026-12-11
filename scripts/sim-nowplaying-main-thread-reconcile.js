@@ -93,8 +93,10 @@ const structuralReasons = (src) => {
       if (!/LXApplyNowPlayingInfo\(\);/.test(reconcile)) reasons.push('看门狗没有重发卡片信息（无法收敛）')
     }
   }
-  if (!/if \(!hasInfo\) \{[\s\S]{0,200}?LXStopNowPlayingReconcileTimer\(\);/.test(src)) {
-    reasons.push('没有卡片时看门狗没有停表（会永久空转耗电）')
+  // 无 cache 时分两种：会话/引擎/AE 还在（换歌 reset 迟到清缓存）→ 继续探针自愈，
+  // 不许停表自杀；真无会话才停表（防永久空转）。
+  if (!/if \(!hasInfo\) \{[\s\S]{0,600}?if \(LXNowPlayingHasPlaybackSession \|\| LXNowPlayingEnginePlaying \|\| LXAetherSessionActive\) \{[\s\S]{0,300}?postNotificationName:LXNowPlayingTruthProbeNotificationName[\s\S]{0,200}?return;\s*\}\s*LXStopNowPlayingReconcileTimer\(\);\s*return;\s*\}/.test(src)) {
+    reasons.push('没有卡片时看门狗停表逻辑不对（会话还在时停表会让卡片永久未在播放；真无会话不停表会永久空转耗电）')
   }
   if (!/LXApplyNowPlayingInfo\(\);\s*LXStopNowPlayingReconcileTimer\(\);/.test(src)) {
     reasons.push('清卡片（LXClearNowPlayingInfo）没有停看门狗')
@@ -216,6 +218,24 @@ try {
 }
 console.log(`${tamper4 ? 'PASS' : 'FAIL'}  重新引入 AVAudioSession isActive —— ${tamper4Detail}`)
 
+// 反例自检 5：拿掉「真无会话才停表」→ 结构不变量必须报错
+let tamper5 = false
+let tamper5Detail = ''
+try {
+  const anchor = '    LXStopNowPlayingReconcileTimer();\n    return;\n  }\n  // 引擎真值探针'
+  const t5 = SRC.replace(anchor, '    return;\n  }\n  // 引擎真值探针')
+  if (t5 === SRC) {
+    tamper5Detail = '找不到可 tamper 的停表锚点'
+  } else {
+    const reasons = structuralReasons(t5)
+    tamper5 = reasons.some((r) => r.includes('停表逻辑不对'))
+    tamper5Detail = tamper5 ? '已拦下' : `未拦下（reasons=${JSON.stringify(reasons)}）`
+  }
+} catch (err) {
+  tamper5Detail = `异常: ${err.message}`
+}
+console.log(`${tamper5 ? 'PASS' : 'FAIL'}  拿掉真无会话时的停表 —— ${tamper5Detail}`)
+
 if (realReasons.length) {
   console.error(`\nFAIL  主线程写入 + 漂移自愈契约未通过（${realReasons.length} 项）：`)
   for (const r of realReasons) console.error(`        - ${r}`)
@@ -223,9 +243,9 @@ if (realReasons.length) {
 const failedModels = models.filter(([, ok]) => !ok)
 if (failedModels.length) console.error(`\nFAIL  行为模型未通过（${failedModels.length} 例）`)
 
-if (failedModels.length || realReasons.length || !tamper1 || !tamper2 || !tamper3 || !tamper4) {
+if (failedModels.length || realReasons.length || !tamper1 || !tamper2 || !tamper3 || !tamper4 || !tamper5) {
   console.error('\nFAIL  主线程写入 + 漂移自愈契约未通过')
   process.exit(1)
 }
-console.log(`\nPASS  MediaPlayer 写入主线程化 + 看门狗收敛（结构不变量 5 组 + 行为模型 ${models.length} 例 + 反例 4 例）`)
+console.log(`\nPASS  MediaPlayer 写入主线程化 + 看门狗收敛（结构不变量 5 组 + 行为模型 ${models.length} 例 + 反例 5 例）`)
 process.exit(0)

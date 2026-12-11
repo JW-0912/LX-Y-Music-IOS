@@ -1008,7 +1008,7 @@ static void LXSyncRemoteCommandAvailability(void) {
 // 典型触发：重装后首次启动（JS 恢复了上一首歌，只发布元数据、还没播放过）、停止播放之后。
 // 这种时候按 paused（速率 0）发布：卡片保持可交互，按播放键走 LXHandleRemoteCommandEvent
 // 的 play 分支续播；真正没有曲目（cache 空）时才写 stopped，把媒体会话交还给系统。
-// 必须在持有 LXLyricLock 时调用（会写回 cache 的 PlaybackRate）。
+// 只决定发布态、不写回 cache（速率在发布副本上按发布态修，见 LXApplyNowPlayingInfo）。
 static MPNowPlayingPlaybackState LXResolveNowPlayingPublishStateLocked(void) {
   // 自持锁（可重入）：本函数读写缓存，调用方虽都在锁内，但把不变量放在函数自身
   // 更抗未来新增调用点（NSMutableDictionary 非线程安全）
@@ -1589,8 +1589,9 @@ static void LXReassertNowPlayingSession(NSString *reason) {
   LXForceNowPlayingCardRepaint();
 }
 
-// 看门狗每拍调用的原生兜底真值入口（不依赖 JS 回传）：把 RNTP 生命周期给出的引擎真值
-// 喂给纠正入口 —— **两个方向都喂**（在播 → 卡片必须显示播放中；已停 → 卡片必须显示暂停）。
+// 看门狗每拍调用的原生兜底真值入口（不依赖 JS 回传）：把生命周期给出的引擎真值
+// 喂给纠正入口 —— **只喂正向**（在播 → 卡片必须显示播放中；已停方向由 JS 探针
+// 带用户意图 + 显式 pause 发布承担，双向喂入会交替重置防抖）。
 // RNTP 补丁在每次 AVPlayer 状态变化时都会发生命周期事件（原生 NSNotification，不经 JS 桥），
 // 所以这个真值不会丢；nativeFlac 接管会话期间必须跳过 —— 那时 TrackPlayer 已 reset，
 // 它的状态不代表出声引擎（那个路径走 JS 探针回传 + JS 侧自身的发布）。

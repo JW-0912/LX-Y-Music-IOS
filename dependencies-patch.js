@@ -57,6 +57,19 @@ public class RNTrackPlayer: RCTEventEmitter {
 `,
       },
       {
+        // 旧补丁遗留迁移：postLifecycleEvent 已存在但缺 source 打标（AE 接管期间
+        // 靠 source 区分 RNTP 迟到事件）。全新安装无此片段，缺失属正常；
+        // 已打新补丁的机器命中 to 逐字匹配跳过。
+        optional: true,
+        from: `        userInfo["event"] = event
+        userInfo["state"] = lifecycleStateName(lifecycleState)
+`,
+        to: `        userInfo["event"] = event
+        userInfo["source"] = "trackPlayer"
+        userInfo["state"] = lifecycleStateName(lifecycleState)
+`,
+      },
+      {
         from: `    private var hasInitialized = false
     private let player = QueuedAudioPlayer()
 
