@@ -1,3 +1,4 @@
+import BackgroundTimer from 'react-native-background-timer'
 import { isInitialized, initial as playerInitial, isEmpty, setPause, setPlay, setResource, setStop, initTrackInfo, getPosition } from '@/plugins/player'
 import {
   setStatusText,
@@ -21,16 +22,16 @@ import {
   removeTempPlayList,
 } from '@/core/player/tempPlayList'
 import { getMusicUrlInfo, getPicPath, getLyricInfo } from '@/core/music'
+import { tryUserDefinedSourceToggle, getTryQualityList } from '@/core/music/utils'
 import { requestMsg } from '@/utils/message'
 import { getRandom } from '@/utils/common'
-import { filterList } from './utils'
-import BackgroundTimer from 'react-native-background-timer'
 import { checkIgnoringBatteryOptimization, checkNotificationPermission, debounceBackgroundTimer } from '@/utils/tools'
 import { LIST_IDS } from '@/config/constant'
 import { addListMusics, removeListMusics } from '@/core/list'
 import { addDislikeInfo } from '@/core/dislikeList'
-import { markTimeoutExitInteraction } from './timeoutExit'
 import { getUnifiedPlaybackState } from '@/plugins/player/engine'
+import { markTimeoutExitInteraction } from './timeoutExit'
+import { filterList } from './utils'
 
 // import { checkMusicFileAvailable } from '@renderer/utils/music'
 
@@ -118,6 +119,7 @@ const diffCurrentMusicInfo = (curMusicInfo: LX.Music.MusicInfo | LX.Download.Lis
 }
 
 let cancelDelayRetry: (() => void) | null = null
+const failureStrategyRunning = new Set<string>()
 const delayRetry = async(musicInfo: LX.Music.MusicInfo | LX.Download.ListItem, isRefresh = false): Promise<PlayUrlInfo | null> => {
   // if (cancelDelayRetry) cancelDelayRetry()
   return new Promise<PlayUrlInfo | null>((resolve, reject) => {
@@ -177,6 +179,31 @@ const getMusicPlayUrl = async(musicInfo: LX.Music.MusicInfo | LX.Download.ListIt
 
     if (!isRetryed) return getMusicPlayUrl(musicInfo, isRefresh, true, quality)
 
+    // 原作者播放失败策略队列（串行）：降音质 → 换平台(已在取链内跨平台) → 换插件 → 跳下一首(setMusicUrl)
+    const onlineInfo = ('progress' in musicInfo ? musicInfo.metadata.musicInfo : musicInfo) as LX.Music.MusicInfoOnline
+    if (onlineInfo.source && onlineInfo.source && !failureStrategyRunning.has(musicInfo.id)) {
+      failureStrategyRunning.add(musicInfo.id)
+      try {
+        const qualityList = getTryQualityList(quality ?? settingState.setting['player.playQuality'], onlineInfo)
+        for (const q of qualityList.slice(1)) {
+          try {
+            const lowered = await getMusicPlayUrl(musicInfo, true, true, q)
+            if (lowered) return lowered
+          } catch {}
+        }
+        try {
+          const toggled = await tryUserDefinedSourceToggle({
+            musicInfo: onlineInfo,
+            isRefresh: true,
+            maxRetry: Number(settingState.setting['player.toggleSourceMaxRetry']) || 5,
+            onToggleSource: () => { setStatusText(global.i18n.t('toggle_source_try')) },
+            quality,
+            fetchMusicId: onlineInfo.id,
+          })
+          return { url: toggled.url, quality: toggled.quality }
+        } catch {}
+      } finally { failureStrategyRunning.delete(musicInfo.id) }
+    }
     throw err
   })
 }

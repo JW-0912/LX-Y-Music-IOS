@@ -1,12 +1,6 @@
 import TrackPlayer from 'react-native-track-player'
 import { Platform } from 'react-native'
 import BackgroundTimer from 'react-native-background-timer'
-import { updateMetaData } from './playList'
-import { initUnifiedPlayerEngine, onUnifiedPlayerEvent } from './engine'
-import { getNativeFlacTrackId, setNativeFlacRate, setNativeFlacVolume } from './nativeFlac'
-import { getMpvTrackId, isMpvActive, setMpvPlaybackRate, setMpvPlaybackVolume } from './mpvPlayer'
-import { isAetherActive } from './aetherPlayer'
-import { getPositionStamped, elapsedSnapshotFields, isEmpty, setStop } from './utils'
 import { exitApp } from '@/core/common'
 import { isGettingUrlIdGateActive, playNext, setMusicUrl } from '@/core/player/player'
 import { getNextTryQuality, getLastTryQuality, removeMusicUrl, removeAllMusicUrl, markFailedSource } from '@/core/music/utils'
@@ -14,9 +8,14 @@ import { setStatusText } from '@/core/player/playStatus'
 import playerState from '@/store/player/state'
 import settingState from '@/store/setting/state'
 import { pauseNowPlaying, playNowPlaying, reportNowPlayingBridgeFailure } from '@/utils/nativeModules/nowPlaying'
-import { startPreload, stopPreload } from '@/core/player/preload'
 import { savePlayInfo, removeOtherSource } from '@/utils/data'
 import { addPlayHook } from '@/plugins/lyric'
+import { getPositionStamped, elapsedSnapshotFields, isEmpty, setStop } from './utils'
+import { isAetherActive } from './aetherPlayer'
+import { getMpvTrackId, isMpvActive, setMpvPlaybackRate, setMpvPlaybackVolume } from './mpvPlayer'
+import { getNativeFlacTrackId, setNativeFlacRate, setNativeFlacVolume } from './nativeFlac'
+import { initUnifiedPlayerEngine, onUnifiedPlayerEvent } from './engine'
+import { updateMetaData } from './playList'
 
 let isInitialized = false
 
@@ -190,7 +189,6 @@ export const initUnifiedPlayerController = () => {
             }
             global.app_event.playerPlaying()
             global.app_event.play()
-            startPreload()
             break
           case 'paused':
           case 'stopped':
@@ -205,7 +203,6 @@ export const initUnifiedPlayerController = () => {
         if (global.lx.isPlayedStop) void handleExitApp('Timeout Exit')
         break
       case 'error':
-        stopPreload()
         global.app_event.error()
         global.app_event.playerError()
         handleControllerError()
@@ -220,7 +217,6 @@ export const initUnifiedPlayerController = () => {
           void setMpvPlaybackVolume(settingState.setting['player.volume'])
         }
         if (Platform.OS != 'ios' && event.driver == 'trackPlayer' && isEmpty()) {
-          stopPreload()
           await TrackPlayer.pause()
           global.app_event.playerPause()
           global.app_event.pause()
@@ -231,7 +227,6 @@ export const initUnifiedPlayerController = () => {
         }
         break
       case 'ended':
-        stopPreload()
         global.lx.playerTrackId = ''
         global.app_event.playerPause()
         global.app_event.pause()
@@ -245,7 +240,6 @@ export const initUnifiedPlayerController = () => {
 
   global.app_event.on('musicToggled', () => {
     resetRecoveryState()
-    startPreload()
   })
 
   // 锁屏歌词逐行刷新（mpv）：歌词时钟每行变化都会触发 onPlay，这里订阅它，
