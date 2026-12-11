@@ -580,6 +580,7 @@ export const getOnlineOtherSourceMusicUrl = async({
     userApiLog.info('[换源播放] ========== 换源成功 ==========')
     userApiLog.info(`[换源播放] 最终音源: "${musicInfo.source}"`)
     userApiLog.info(`[换源播放] 音质: ${itemQuality}`)
+    playerActions.setFetchSourceText(`${musicInfo.source} 平台 · 缓存链接 · ${itemQuality}`)
     return { url: cachedUrl, musicInfo, quality: itemQuality, isFromCache: true }
   }
 
@@ -643,6 +644,7 @@ export const getOnlineOtherSourceMusicUrl = async({
       userApiLog.info(`[换源播放] 最终音源: "${musicInfo.source}"`)
       userApiLog.info(`[换源播放] 歌曲: "${musicInfo.name}" - "${musicInfo.singer}"`)
       userApiLog.info(`[换源播放] 音质: ${type}`)
+      playerActions.setFetchSourceText(`${musicInfo.source} 平台 · ${currentApiName()} · ${type}`)
       return { musicInfo, url: upgradeWyHttps(url), quality: type, isFromCache: false, verified: false }
     })
     .catch(async(err: any) => {
@@ -676,6 +678,8 @@ const recordSourceOutcome = (id: string, ok: boolean, tooManyRequests = false) =
   if (tooManyRequests || health.failCount >= 3) health.coolUntil = Date.now() + 90_000
   sourceHealthMap.set(id, health)
 }
+
+const currentApiName = () => userApiState.list.find(api => api.id === settingState.setting['common.apiSource'])?.name ?? '自定义音源'
 
 export const getUserDefinedSourceList = (
   excludeSourceId?: string,
