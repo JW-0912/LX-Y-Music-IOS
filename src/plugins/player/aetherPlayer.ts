@@ -20,6 +20,7 @@
 // snapshot/restore, state bookkeeping — is unchanged.
 
 import { Platform } from 'react-native'
+import RNFS from 'react-native-fs'
 import settingState from '@/store/setting/state'
 import {
   getAetherBufferedPosition,
@@ -65,6 +66,141 @@ let currentTrackId = ''
 let currentState: AetherPlayerState = 'idle'
 let currentPlaybackContext: AetherPlaybackContext | null = null
 
+// —— 整首后台下载 + 本地切源 ——
+// 为什么：AE 的 audioOnly 裸音频路径没有整首预缓冲开关（#55 的
+// forwardBufferSegments 对该路径是死设置：无 segment producer，seek 到
+// 窗口外要新开 Range + FLAC 二分探针，静默 1.8~3.6s）；原作者 AVPlayer
+// 全曲缓存拖动即时。等价做法：远程起播成功后后台把整首下到本地缓存，
+// 下载完成后第一次 seek 切到本地文件源，本地文件 seek 才是即时的。
+// 只留当前一首（防占盘）；下到 .part 临时文件、完成才改名到正式路径，
+// 取消/被杀留下的半截文件永远不会被当成完整缓存复用。
+interface AetherCacheState {
+  trackId: string
+  url: string
+  jobId: number | null
+  localPath: string
+  partPath: string | null
+  downloadComplete: boolean
+  usingLocal: boolean
+}
+
+let cacheState: AetherCacheState | null = null
+
+const aetherCacheDir = () => `${RNFS.CachesDirectoryPath}/aether-cache`
+
+const hashUrl = (url: string): string => {
+  // 双 32 位简单哈希（FNV-1a + djb2）+ 长度，够区分单文件缓存的 URL
+  let fnv = 0x811c9dc5
+  let djb = 5381
+  for (let i = 0; i < url.length; i++) {
+    const code = url.charCodeAt(i)
+    fnv = Math.imul(fnv ^ code, 0x01000193)
+    djb = Math.imul(djb, 33) ^ code
+  }
+  return `${(fnv >>> 0).toString(16)}-${(djb >>> 0).toString(16)}-${url.length.toString(16)}`
+}
+
+const localPathForUrl = (url: string): string => {
+  let ext = 'audio'
+  try {
+    const match = /\.([a-zA-Z0-9]{1,10})$/.exec(new URL(url).pathname)
+    if (match) ext = match[1].toLowerCase()
+  } catch {}
+  return `${aetherCacheDir()}/${hashUrl(url)}.${ext}`
+}
+
+const unlinkQuiet = async(path: string) => {
+  await RNFS.unlink(path).catch(() => {})
+}
+
+// mkdir + 删目录内其它文件，只留 keepPath 这一首（防占盘）。
+// 失败不阻断播放：缓存只是 seek 加速，远程流本身能播。
+const prepareCacheDir = async(keepPath: string) => {
+  try {
+    await RNFS.mkdir(aetherCacheDir())
+    const items = await RNFS.readDir(aetherCacheDir()).catch(() => [])
+    await Promise.all(items
+      .filter(item => item.path != keepPath)
+      .map(async item => unlinkQuiet(item.path)))
+  } catch {}
+}
+
+const cachedFileSize = async(path: string): Promise<number> => {
+  try {
+    const info = await RNFS.stat(path)
+    return info.size
+  } catch {
+    return 0
+  }
+}
+
+// 取消在途下载并清下载状态（reset/stop/new start/ended/error 共用）。
+// 已下完的正式文件不清：同歌重播可直接复用；未下完只删 .part 半截文件。
+const invalidateCacheDownload = () => {
+  const state = cacheState
+  cacheState = null
+  if (!state) return
+  if (state.jobId != null) {
+    try { RNFS.stopDownload(state.jobId) } catch {}
+  }
+  if (!state.downloadComplete && state.partPath) void unlinkQuiet(state.partPath)
+}
+
+const startCacheDownload = (state: AetherCacheState) => {
+  // 每次下载用独立 .part 名：上一首被取消的下载若原生侧迟到写盘，
+  // 也不会写进这一首的临时文件。
+  const partPath = `${state.localPath}.${Date.now()}.part`
+  state.partPath = partPath
+  let jobId: number
+  let promise: Promise<RNFS.DownloadResult>
+  try {
+    const download = RNFS.downloadFile({
+      fromUrl: state.url,
+      toFile: partPath,
+      headers: { 'User-Agent': defaultUserAgent },
+    })
+    jobId = download.jobId
+    promise = download.promise
+  } catch {
+    state.partPath = null
+    return
+  }
+  state.jobId = jobId
+  const isStillCurrent = () => cacheState == state && currentTrackId == state.trackId
+  void promise.then(async result => {
+    // 完成回调必须校验 track/url 仍是当前：切歌后迟到的完成不许置
+    // complete、不许动文件（同 URL 重播时新下载可能正在写同一路径）。
+    if (!isStillCurrent() || state.jobId != jobId) return
+    state.jobId = null
+    state.partPath = null
+    if (result.statusCode != 200 || !(result.bytesWritten > 0)) {
+      await unlinkQuiet(partPath)
+      return
+    }
+    try {
+      // 正式路径理论上不存在（存在就不会走下载）；竞态下先删再改名，
+      // moveFile 不覆盖已存在目标。
+      await unlinkQuiet(state.localPath)
+      await RNFS.moveFile(partPath, state.localPath)
+    } catch {
+      await unlinkQuiet(partPath)
+      return
+    }
+    if (!isStillCurrent()) return
+    if (await cachedFileSize(state.localPath) <= 0) {
+      // stat 期间可能切歌（同 URL 重播正要用同一路径），复核后再删
+      if (isStillCurrent()) await unlinkQuiet(state.localPath)
+      return
+    }
+    if (isStillCurrent()) state.downloadComplete = true
+  }).catch(async() => {
+    if (!isStillCurrent() || state.jobId != jobId) return
+    state.jobId = null
+    state.partPath = null
+    await unlinkQuiet(partPath)
+  })
+}
+
 const clearCurrentContext = (nextState: AetherPlayerState) => {
   currentTrackId = ''
   currentState = nextState
@@ -107,6 +243,8 @@ export const prefetchAetherPlayback = async(musicInfo: LX.Player.PlayMusic, url:
 }
 
 export const startAetherPlayback = async(musicInfo: LX.Player.PlayMusic, url: string, position: number, autoplay = true, quality: LX.Quality | null = null) => {
+  // reset 只取消上一首在途下载、清状态，不删已下完的正式缓存文件——
+  // 同 URL 重播时刚要用的缓存必须留住（见 invalidateCacheDownload）。
   await resetAetherPlayback().catch(() => {})
   const nextTrackId = `aether://${getMusicInfo(musicInfo).id}`
   const playbackContext: AetherPlaybackContext = {
@@ -114,23 +252,78 @@ export const startAetherPlayback = async(musicInfo: LX.Player.PlayMusic, url: st
     url,
     quality: quality ?? null,
   }
+  const volume = settingState.setting['player.volume']
+  const rate = settingState.setting['player.playbackRate']
+  const startPosition = Math.max(0, position)
 
   currentTrackId = nextTrackId
   currentState = 'loading'
   try {
+    // 远程 URL 才走整首缓存；同 URL 缓存文件已存在且大小 > 0 直接本地
+    // 起播（seek 从第一下起就是即时的），不再重复下载。
+    if (isRemoteUrl(url)) {
+      const localPath = localPathForUrl(url)
+      await prepareCacheDir(localPath)
+      if (await cachedFileSize(localPath) > 0) {
+        try {
+          await openAetherStream(`file://${localPath}`, {}, volume, rate, autoplay, startPosition)
+          currentState = autoplay ? 'buffering' : 'paused'
+          currentPlaybackContext = playbackContext
+          if (currentTrackId == nextTrackId) {
+            cacheState = {
+              trackId: nextTrackId,
+              url,
+              jobId: null,
+              localPath,
+              partPath: null,
+              downloadComplete: true,
+              usingLocal: true,
+            }
+          }
+          return {
+            position: startPosition,
+            duration: 0,
+            trackId: nextTrackId,
+          }
+        } catch {
+          // 缓存文件损坏/不可播：删掉并回退远程起播 + 重新下载，
+          // 不能让一份坏缓存把整首歌堵死。
+          await unlinkQuiet(localPath)
+          if (currentTrackId != nextTrackId) throw new Error('aether start superseded')
+        }
+      }
+    }
     // AE loads at the resume point directly (startPosition); mpv needed a
     // second seek() after open. position is clamped to >= 0 by callers.
-    await openAetherStream(url, { 'User-Agent': defaultUserAgent }, settingState.setting['player.volume'], settingState.setting['player.playbackRate'], autoplay, Math.max(0, position))
+    await openAetherStream(url, { 'User-Agent': defaultUserAgent }, volume, rate, autoplay, startPosition)
     currentState = autoplay ? 'buffering' : 'paused'
     currentPlaybackContext = playbackContext
+    // 远程起播成功后后台整首下载；下完后第一次 seek 切本地源。
+    // 并发 start 时只有仍是当前 track 的那次才挂缓存状态/起下载。
+    if (isRemoteUrl(url) && currentTrackId == nextTrackId) {
+      const state: AetherCacheState = {
+        trackId: nextTrackId,
+        url,
+        jobId: null,
+        localPath: localPathForUrl(url),
+        partPath: null,
+        downloadComplete: false,
+        usingLocal: false,
+      }
+      cacheState = state
+      startCacheDownload(state)
+    }
     return {
-      position: Math.max(0, position),
+      position: startPosition,
       duration: 0,
       trackId: nextTrackId,
     }
   } catch (err) {
-    currentTrackId = ''
-    currentState = 'idle'
+    if (currentTrackId == nextTrackId) {
+      currentTrackId = ''
+      currentState = 'idle'
+      invalidateCacheDownload()
+    }
     throw err
   }
 }
@@ -148,6 +341,8 @@ export const resumeAetherPlayback = async() => {
 }
 
 export const stopAetherPlayback = async(reset = false) => {
+  // stop/reset 都取消在途整首下载、清下载状态（已下完文件保留复用）
+  invalidateCacheDownload()
   if (!currentTrackId) return
   const trackId = currentTrackId
   // AE stop() tears the session down to .idle (no mpv-style "stop but keep
@@ -158,6 +353,7 @@ export const stopAetherPlayback = async(reset = false) => {
 }
 
 export const resetAetherPlayback = async() => {
+  invalidateCacheDownload()
   const trackId = currentTrackId
   if (isAetherPlayerSupported) await resetAether().catch(() => {})
   if (currentTrackId == trackId) clearCurrentContext('idle')
@@ -165,6 +361,31 @@ export const resetAetherPlayback = async() => {
 
 export const seekAetherPlayback = async(position: number) => {
   if (!currentTrackId) return position
+  const state = cacheState
+  // 整首已下完且还在远程源上：这次 seek 直接切本地文件源在目标位置
+  // 重新 load（本地 seek 即时），之后所有 seek 都走本地源照常 seekAether。
+  // 切源失败回退远程 seek，绝不让缓存问题堵死 seek。
+  if (state && state.trackId == currentTrackId && state.downloadComplete && !state.usingLocal) {
+    if (await RNFS.exists(state.localPath).catch(() => false)) {
+      // exists 期间可能切歌：状态已不是当前 track 就不许再切源
+      if (cacheState == state && currentTrackId == state.trackId) {
+        const autoplay = currentState == 'playing' || currentState == 'buffering'
+        try {
+          await openAetherStream(`file://${state.localPath}`, {}, settingState.setting['player.volume'], settingState.setting['player.playbackRate'], autoplay, Math.max(0, position))
+          if (cacheState == state && currentTrackId == state.trackId) {
+            state.usingLocal = true
+            currentState = autoplay ? 'buffering' : 'paused'
+          }
+          return position
+        } catch {
+          if (currentTrackId != state.trackId) return position
+          // 回退下方远程 seek
+        }
+      } else if (currentTrackId != state.trackId) {
+        return position
+      }
+    }
+  }
   return seekAether(position)
 }
 
@@ -245,6 +466,9 @@ export const onAetherPlayerEvent = (listener: (event: AetherEvent) => void) => {
         })
         break
       case 'ended':
+        // 下载状态按 track 失效（取消在途、清状态），但已下完的缓存
+        // 文件不清：同歌重播 start 时直接本地起播复用。
+        invalidateCacheDownload()
         currentState = 'stopped'
         currentTrackId = ''
         listener({
@@ -256,6 +480,8 @@ export const onAetherPlayerEvent = (listener: (event: AetherEvent) => void) => {
         })
         break
       case 'error':
+        // 同 ended：下载状态失效，已下完文件保留供重播复用
+        invalidateCacheDownload()
         currentState = 'paused'
         listener({
           type: 'error',

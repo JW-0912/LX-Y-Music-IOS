@@ -373,18 +373,17 @@ final class AetherPlayerModule: RCTEventEmitter {
       // is accepted; LoadOptions' memberwise init wants httpHeaders
       // before audioOnly (declaration order in AE's PlayerState.swift).
       let resumeAt: Double? = startPosition.doubleValue > 0 ? startPosition.doubleValue : nil
-      // 整首预缓冲（对齐原作者版 AVPlayer maxBuffer 全曲缓存）：AE 默认前向
-      // 缓冲只有约 40s，拖到未缓冲区域要等网络 Range + 重新攒缓冲，真机实测
-      // 静默 1.4~3.6s、进度冻结；原作者版全曲已缓存，拖动即时出声。
-      // forwardBufferSegments 传 Int.max 即整源预缓冲（AE 7.79.1 api.md
-      // Buffering and caching），只预缓冲当前播放的这一首。
-      var options = LoadOptions(
+      // 注意：forwardBufferSegments / retainsSessionCacheAfterStop 对
+      // audioOnly 裸音频路径不生效（该路径无 segment producer，#55
+      // 实测 seek 窗口外仍要新开 Range + FLAC 二分探针、静默数秒），
+      // 不要再在这里加。整首缓存由 JS 侧实现：aetherPlayer.ts 后台
+      // 下载整首到本地缓存文件，下载完成后 seek 切本地 file:// 源，
+      // 本地文件 seek 即时（对齐原作者 AVPlayer 全曲缓存的拖动体验）。
+      let options = LoadOptions(
         httpHeaders: headers,
         audioOnly: true,
         autoplay: autoplay.boolValue
       )
-      options.forwardBufferSegments = Int.max
-      options.retainsSessionCacheAfterStop = true
       do {
         try await engine.load(
           url: url,

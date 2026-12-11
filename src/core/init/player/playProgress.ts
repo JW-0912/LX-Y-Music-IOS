@@ -770,23 +770,46 @@ export default () => {
       pendingSeekVerify = null
     }
 
+    const seekGenAtCall = seekGen
     void setCurrentTime(time).then((targetPosition) => {
       if (!playerState.musicInfo.id || playerState.musicInfo.id != musicId) return
-      if (targetPosition > 0) {
-        setNowPlayTime(targetPosition)
-        seekTargetPosition = targetPosition
-        seekHoldUntil = Date.now() + 2000
-        armSeekLanding(targetPosition, musicId)
-        // 硬保证对齐（≈上游 seeked）：setCurrentTime 内部的稳定化轮询在【引擎位置
-        // 到达落点】之后才 resolve——此刻立即尝试重锚，等价于上游「seeked → playing
-        // → lrc.play」里 playing 的即时性，不再等 300ms 快路径/1s 慢校准。
-        // syncFromEngine 自带代际/引擎状态守卫：仍在缓冲则安全丢弃，交给后续
-        // playing 事件 / 快路径 / 行级自愈探针的网。
-        syncFromEngine(musicId)
-        // 落点确认快路径：~300ms 后兜底重锚（覆盖 resolve 后引擎状态短暂波动被
-        // 上面的立即尝试丢弃、或无状态变化引擎的 seek 事件缺失场景）
-        scheduleFastResync(musicId)
+      // resolve 后绝不把 seekHoldUntil/落地门从 resolve 时刻重新起算：
+      // 原生 seek 越慢（远程 FLAC 窗口外 seek 静默数秒），重新起算的
+      // 2s 窗口 + 10s 落地门冻结尾巴就越长，进度条在落点钉死不动。
+      // target 与原目标相同则保留发起时布防的原窗口/门（可能已被快
+      // 路径落地确认清掉，清掉就是清掉，不许复活）；target 被引擎
+      // 调整（钳制等）时只改目标值，窗口截止/落地门起算时刻仍保留
+      // 原值。代际已变（用户又 seek 了）则不许旧 resolve 发布位置或
+      // 改新窗口，防进度缩回旧目标。
+      if (seekGen == seekGenAtCall && targetPosition > 0) {
+        // 防缩动：窗口已被落地确认清掉且进度已越过目标时，迟到的
+        // resolve 不许把进度发布回目标值（缩一截再爬回）。
+        if (seekTargetPosition != null || targetPosition >= playerState.progress.nowPlayTime) {
+          setNowPlayTime(targetPosition)
+        }
+        if (targetPosition != time) {
+          if (seekTargetPosition != null) seekTargetPosition = targetPosition
+          if (seekLandingTarget != null && seekLandingMusicId == musicId) seekLandingTarget = targetPosition
+        }
       }
+      // 硬保证对齐（≈上游 seeked）：setCurrentTime 内部的稳定化轮询在【引擎位置
+      // 到达落点】之后才 resolve——此刻立即尝试重锚，等价于上游「seeked → playing
+      // → lrc.play」里 playing 的即时性，不再等 300ms 快路径/1s 慢校准。
+      // syncFromEngine 自带代际/引擎状态守卫：仍在缓冲则安全丢弃，交给后续
+      // playing 事件 / 快路径 / 行级自愈探针的网。
+      // targetPosition <= 0（seek 到 0）同样走 sync + 快路径：旧逻辑
+      // 只在 >0 时重锚，seek 到开头后歌词/时钟只能等慢校准兜底。
+      syncFromEngine(musicId)
+      // 落点确认快路径：~300ms 后兜底重锚（覆盖 resolve 后引擎状态短暂波动被
+      // 上面的立即尝试丢弃、或无状态变化引擎的 seek 事件缺失场景）
+      scheduleFastResync(musicId)
+    }).catch(() => {
+      // seek 失败也要重锚：引擎停在旧位置继续播，窗口/落地门按原
+      // 布防自然过期，sync + 快路径把歌词/时钟拉回引擎真相，
+      // 不重新起算冻结窗口。
+      if (!playerState.musicInfo.id || playerState.musicInfo.id != musicId) return
+      syncFromEngine(musicId)
+      scheduleFastResync(musicId)
     })
 
     if (maxTime != null) setMaxplayTime(getTimelineDuration(playerState.playMusicInfo.musicInfo, maxTime))
