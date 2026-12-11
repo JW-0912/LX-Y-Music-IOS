@@ -46,9 +46,19 @@ export default {
     state.statusText = statusText
     global.state_event.playStateTextChanged(statusText)
   },
-  setFetchSourceText(text: string) {
-    state.fetchSourceText = text
-    global.state_event.fetchSourceTextChanged(text)
+  setFetchSourceText(musicId: string, text: string) {
+    if (!musicId) return
+    delete state.fetchSourceText[musicId]
+    state.fetchSourceText[musicId] = text
+    // 只留最近 20 首，防长听歌单无限涨
+    const ids = Object.keys(state.fetchSourceText)
+    if (ids.length > 20) ids.slice(0, ids.length - 20).forEach(id => { delete state.fetchSourceText[id] })
+    global.state_event.fetchSourceTextChanged({ ...state.fetchSourceText })
+  },
+  clearFetchSourceText(musicId: string) {
+    if (!musicId || !(musicId in state.fetchSourceText)) return
+    delete state.fetchSourceText[musicId]
+    global.state_event.fetchSourceTextChanged({ ...state.fetchSourceText })
   },
   setNowPlayTime(time: number) {
     state.progress.nowPlayTime = time

@@ -61,7 +61,7 @@ export default memo(() => {
   const t = useI18n()
   const playMusicInfo = usePlayMusicInfo()
   const playQuality = useSettingValue('player.playQuality')
-  const fetchSourceText = useFetchSourceText()
+  const fetchSourceMap = useFetchSourceText()
 
   const musicInfo = playMusicInfo.musicInfo
     ? 'progress' in playMusicInfo.musicInfo
@@ -69,6 +69,8 @@ export default memo(() => {
       : playMusicInfo.musicInfo
     : null
 
+  // 只认当前歌曲 id 的取链信息，上一首/预载下一首的残留不显示
+  const fetchSourceText = musicInfo ? (fetchSourceMap[musicInfo.id] ?? '') : ''
   const fetchPlat = fetchSourceText ? fetchSourceText.split(' ')[0] : ''
   const badgeSource = fetchPlat || (musicInfo ? musicInfo.source : '')
   const abbr = badgeSource ? (SOURCE_ABBR[badgeSource] ?? badgeSource.toUpperCase()) : ''

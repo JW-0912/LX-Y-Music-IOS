@@ -50,14 +50,14 @@ const preloadNextMusicUrl = async(curTime: number) => {
   }
 
   preloadMusicInfo.info = info
-  const urlInfo = await getMusicUrlInfo({ musicInfo: info.musicInfo }).catch(() => null)
+  const urlInfo = await getMusicUrlInfo({ musicInfo: info.musicInfo, silent: true }).catch(() => null)
   if (urlInfo?.url) {
     console.log('preload url', urlInfo.url)
     try {
       if (requestId !== preloadMusicInfo.requestId) return
       await warmPreloadUrl(info.musicInfo, urlInfo.url, urlInfo.quality)
     } catch {
-      const refreshedUrlInfo = await getMusicUrlInfo({ musicInfo: info.musicInfo, isRefresh: true }).catch(() => null)
+      const refreshedUrlInfo = await getMusicUrlInfo({ musicInfo: info.musicInfo, isRefresh: true, silent: true }).catch(() => null)
       console.log('preload url refresh', refreshedUrlInfo?.url ?? '')
       if (requestId !== preloadMusicInfo.requestId) return
       if (refreshedUrlInfo?.url) {

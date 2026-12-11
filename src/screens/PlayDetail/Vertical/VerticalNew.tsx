@@ -1,5 +1,5 @@
 import { memo, useState, useRef, useMemo, useEffect, useCallback } from 'react'
-import { View, AppState, Text } from 'react-native'
+import { View, AppState } from 'react-native'
 import PagerView, { type PagerViewOnPageSelectedEvent } from 'react-native-pager-view'
 import MiniLyric from '../components/MiniLyric'
 import Pic from './Pic'
@@ -16,7 +16,6 @@ import { registerPager } from '@/utils/pagerScrollControl'
 import { scaleSizeW } from '@/utils/pixelRatio'
 import { useWindowSize } from '@/utils/hooks'
 import { COMPONENT_IDS } from '@/config/constant'
-import { useFetchSourceText } from '@/store/player/hook'
 
 const LyricPage = ({ pagerHeight = 0, isActive = false }: { pagerHeight?: number, isActive?: boolean }) => {
   // 歌词页始终预挂载（pagerHeight 就绪后），isActive 只控制滚动/定位：
@@ -26,16 +25,6 @@ const LyricPage = ({ pagerHeight = 0, isActive = false }: { pagerHeight?: number
   if (pagerHeight <= 0) return null
   return <Lyric key="lyric" active={isActive} pagerHeight={pagerHeight} />
 }
-
-const FetchSourceBar = memo(() => {
-  const text = useFetchSourceText()
-  if (!text) return null
-  return (
-    <View style={{ alignItems: 'center', paddingVertical: 2 }}>
-      <Text style={{ fontSize: 11, color: '#999' }}>{text}</Text>
-    </View>
-  )
-})
 
 const VerticalNew = memo(({ componentId }: { componentId: string }) => {
   const [pageIndex, setPageIndex] = useState(0)

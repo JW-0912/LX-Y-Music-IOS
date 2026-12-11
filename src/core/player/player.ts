@@ -152,6 +152,7 @@ const getMusicPlayUrl = async(musicInfo: LX.Music.MusicInfo | LX.Download.ListIt
     isRefresh,
     quality,
     allowToggleSource: false,
+    fetchMusicId: ('progress' in musicInfo ? musicInfo.metadata.musicInfo : musicInfo).id,
   }) : Promise.reject(new Error('not found'))).catch(async() => {
     return getMusicUrlInfo({
       musicInfo,

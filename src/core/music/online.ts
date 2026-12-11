@@ -15,6 +15,7 @@ import wySdk from '@/utils/musicSdk/wy'
 
 import { fetchAndApplyDetailedQuality } from '@/utils/musicSdk/wy/musicDetail.js'
 import userState from '@/store/user/state'
+import playerActions from '@/store/player/action'
 
 /* export const setMusicUrl = ({ musicInfo, type, url }: {
   musicInfo: LX.Music.MusicInfo
@@ -58,6 +59,7 @@ export const getMusicUrl = async(options: {
   allowToggleSource?: boolean
   onToggleSource?: (musicInfo?: LX.Music.MusicInfoOnline) => void
   silent?: boolean
+  fetchMusicId?: string
 }): Promise<string> => (await resolveMusicUrl(options)).url
 
 /**
@@ -72,6 +74,7 @@ const resolveMusicUrlInternal = async({
   allowToggleSource = true,
   onToggleSource = () => {},
   silent = false,
+  fetchMusicId,
 }: {
   musicInfo: LX.Music.MusicInfoOnline
   quality?: LX.Quality
@@ -79,6 +82,8 @@ const resolveMusicUrlInternal = async({
   allowToggleSource?: boolean
   onToggleSource?: (musicInfo?: LX.Music.MusicInfoOnline) => void
   silent?: boolean
+  // 徽标绑原歌曲 id（toggleMusicInfo 取链时 musicInfo 已是换源后的歌）
+  fetchMusicId?: string
 }): Promise<{ url: string, quality: LX.Quality }> => {
   // if (!musicInfo._types[type]) {
   //   if (!(musicInfo.source == 'kw' && type == '128k')) throw new Error('该歌曲没有可播放的音频')
@@ -87,6 +92,10 @@ const resolveMusicUrlInternal = async({
   // }
 
   let currentMusicInfo = musicInfo
+  const badgeMusicId = fetchMusicId ?? musicInfo.id
+  // 非 silent 是当前播放取链：先清本首旧信息，取链中/失败不残留上一轮；
+  // silent 预载不清，靠 musicId 分开存隔离
+  if (!silent) playerActions.clearFetchSourceText(badgeMusicId)
   const preferredQuality = settingState.setting['player.playQuality']
 
   const isWySource = currentMusicInfo.source === 'wy'
@@ -103,6 +112,7 @@ const resolveMusicUrlInternal = async({
     const cachedUrl = await getStoreMusicUrl(currentMusicInfo, targetQuality)
     if (cachedUrl) {
       setLastTryQuality(currentMusicInfo.id, targetQuality)
+      playerActions.setFetchSourceText(badgeMusicId, `${currentMusicInfo.source} 平台 · 缓存链接 · ${targetQuality}`)
       return { url: cachedUrl, quality: targetQuality }
     }
   }
@@ -129,6 +139,7 @@ const resolveMusicUrlInternal = async({
     const cachedUrl = await getStoreMusicUrl(currentMusicInfo, targetQuality)
     if (cachedUrl) {
       setLastTryQuality(currentMusicInfo.id, targetQuality)
+      playerActions.setFetchSourceText(badgeMusicId, `${currentMusicInfo.source} 平台 · 缓存链接 · ${targetQuality}`)
       return { url: cachedUrl, quality: targetQuality }
     }
   }
@@ -151,6 +162,7 @@ const resolveMusicUrlInternal = async({
         onToggleSource,
         isRefresh,
         allowToggleSource,
+        fetchMusicId: badgeMusicId,
       })
       if (!silent) console.log('Custom API request succeeded', result)
       if (!silent) console.log('### [WHITEBOX_API_URL] 异步 URL 真正就绪 ###', { title: currentMusicInfo.name, songId: currentMusicInfo.id, url: result.url })
@@ -172,6 +184,7 @@ const resolveMusicUrlInternal = async({
         const actualQuality = WY_LEVEL_TO_QUALITY[result?.level] ?? targetQuality
         void saveMusicUrl(currentMusicInfo, actualQuality, url)
         setLastTryQuality(currentMusicInfo.id, actualQuality)
+        playerActions.setFetchSourceText(badgeMusicId, `${currentMusicInfo.source} 平台 · 网易云Cookie · ${actualQuality}`)
         if (currentMusicInfo.id !== musicInfo.id) void saveMusicUrl(musicInfo, actualQuality, url)
         return { url, quality: actualQuality }
       }
@@ -186,6 +199,7 @@ const resolveMusicUrlInternal = async({
     onToggleSource,
     isRefresh,
     allowToggleSource,
+    fetchMusicId: badgeMusicId,
   }).then(({ url, quality: resolvedQuality, musicInfo: targetMusicInfo, isFromCache, verified }) => {
     if (!isFromCache) {
       if (targetMusicInfo.id != currentMusicInfo.id) { void saveMusicUrl(targetMusicInfo, resolvedQuality, url, verified) }
@@ -273,6 +287,8 @@ export const getLyricInfo = async({
 const resolveMusicUrlPromises = new Map<string, Promise<{ url: string, quality: LX.Quality }>>()
 export const resolveMusicUrl = async(options: Parameters<typeof resolveMusicUrlInternal>[0]): Promise<{ url: string, quality: LX.Quality }> => {
   const key = `${options.musicInfo.id}_${options.quality ?? 'auto'}_${options.isRefresh ? 'refresh' : 'normal'}`
+  // 搭上 silent 预载的在途请求时内部入口不会重跑，清零在这里补
+  if (!options.silent) playerActions.clearFetchSourceText(options.fetchMusicId ?? options.musicInfo.id)
   const existing = resolveMusicUrlPromises.get(key)
   if (existing) return existing
   const promise = resolveMusicUrlInternal(options).finally(() => {

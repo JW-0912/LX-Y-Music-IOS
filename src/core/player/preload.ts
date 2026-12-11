@@ -47,6 +47,7 @@ const preloadNextMusic = async() => {
           musicInfo: currentInfo,
           isRefresh: false,
           allowToggleSource: true,
+          silent: true,
           onToggleSource: (mInfo) => {
             if (mInfo) {
               preloadLog.info(`Source toggled to "${mInfo.source}" for "${mInfo.name}"`)

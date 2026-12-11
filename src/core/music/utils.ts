@@ -497,12 +497,15 @@ export const getOnlineOtherSourceMusicUrl = async({
   onToggleSource,
   isRefresh,
   retryedSource = [],
+  fetchMusicId,
 }: {
   musicInfos: LX.Music.MusicInfoOnline[]
   quality?: LX.Quality
   onToggleSource: (musicInfo?: LX.Music.MusicInfoOnline) => void
   isRefresh: boolean
   retryedSource?: LX.OnlineSource[]
+  // 徽标绑原歌曲 id：换源后 musicInfo 是其它平台的歌，id 已变
+  fetchMusicId?: string
 }): Promise<{
   url: string
   musicInfo: LX.Music.MusicInfoOnline
@@ -580,7 +583,7 @@ export const getOnlineOtherSourceMusicUrl = async({
     userApiLog.info('[换源播放] ========== 换源成功 ==========')
     userApiLog.info(`[换源播放] 最终音源: "${musicInfo.source}"`)
     userApiLog.info(`[换源播放] 音质: ${itemQuality}`)
-    playerActions.setFetchSourceText(`${musicInfo.source} 平台 · 缓存链接 · ${itemQuality}`)
+    playerActions.setFetchSourceText(fetchMusicId ?? musicInfo.id, `${musicInfo.source} 平台 · 缓存链接 · ${itemQuality}`)
     return { url: cachedUrl, musicInfo, quality: itemQuality, isFromCache: true }
   }
 
@@ -644,7 +647,7 @@ export const getOnlineOtherSourceMusicUrl = async({
       userApiLog.info(`[换源播放] 最终音源: "${musicInfo.source}"`)
       userApiLog.info(`[换源播放] 歌曲: "${musicInfo.name}" - "${musicInfo.singer}"`)
       userApiLog.info(`[换源播放] 音质: ${type}`)
-      playerActions.setFetchSourceText(`${musicInfo.source} 平台 · ${currentApiName()} · ${type}`)
+      playerActions.setFetchSourceText(fetchMusicId ?? musicInfo.id, `${musicInfo.source} 平台 · ${currentApiName()} · ${type}`)
       return { musicInfo, url: upgradeWyHttps(url), quality: type, isFromCache: false, verified: false }
     })
     .catch(async(err: any) => {
@@ -659,6 +662,7 @@ export const getOnlineOtherSourceMusicUrl = async({
         onToggleSource,
         isRefresh,
         retryedSource,
+        fetchMusicId,
       })
     })
 }
@@ -712,12 +716,14 @@ export const tryUserDefinedSourceToggle = async({
   quality,
   onlyPluginId,
   timeoutMs,
+  fetchMusicId,
 }: {
   musicInfo: LX.Music.MusicInfoOnline
   isRefresh: boolean
   maxRetry: number
   onlyPluginId?: string
   timeoutMs?: number
+  fetchMusicId?: string
   onToggleSource: (musicInfo?: LX.Music.MusicInfoOnline) => void
   // 点歌即抢时传降级后的目标音质（getPlayQuality 已按歌曲支持情况降级）；
   // 不传则沿用播放设置里的偏好音质（同 master 第 2 轮）。
@@ -797,7 +803,7 @@ export const tryUserDefinedSourceToggle = async({
     console.log('[播放策略] [切换音源] ========== 并行抢链成功! ==========')
     console.log(`[播放策略] [切换音源] 胜出音源: "${raceResult.apiSourceName}" (${raceResult.apiSourceId})`)
     onToggleSource(musicInfo)
-    playerActions.setFetchSourceText(`${musicInfo.source} 平台 · ${raceResult.apiSourceName} · ${raceResult.type}`)
+    playerActions.setFetchSourceText(fetchMusicId ?? musicInfo.id, `${musicInfo.source} 平台 · ${raceResult.apiSourceName} · ${raceResult.type}`)
     return {
       url: raceResult.url,
       musicInfo,
@@ -820,12 +826,14 @@ export const handleGetOnlineMusicUrl = async({
   onToggleSource,
   isRefresh,
   allowToggleSource,
+  fetchMusicId,
 }: {
   musicInfo: LX.Music.MusicInfoOnline
   quality?: LX.Quality
   isRefresh: boolean
   allowToggleSource: boolean
   onToggleSource: (musicInfo?: LX.Music.MusicInfoOnline) => void
+  fetchMusicId?: string
 }): Promise<{
   url: string
   musicInfo: LX.Music.MusicInfoOnline
@@ -885,7 +893,7 @@ export const handleGetOnlineMusicUrl = async({
   if (cachedUrl && !isRefresh) {
     userApiLog.info('[在线播放] 命中缓存，直接返回播放地址')
     userApiLog.info('[在线播放] ========== 获取成功 ==========')
-    playerActions.setFetchSourceText(`${musicInfo.source} 平台 · 缓存链接 · ${targetQuality}`)
+    playerActions.setFetchSourceText(fetchMusicId ?? musicInfo.id, `${musicInfo.source} 平台 · 缓存链接 · ${targetQuality}`)
     return { url: cachedUrl, musicInfo, quality: targetQuality, isFromCache: true, verified: undefined }
   }
 
@@ -964,6 +972,7 @@ export const handleGetOnlineMusicUrl = async({
           quality,
           isRefresh,
           retryedSource: [musicInfo.source, ...failedSourceKeys(musicInfo.id)],
+          fetchMusicId: fetchMusicId ?? musicInfo.id,
         }).then((result) => {
           void saveOtherSourceFromStore(musicInfo.id, [result.musicInfo])
           return result
@@ -1004,11 +1013,12 @@ export const handleGetOnlineMusicUrl = async({
           onToggleSource: () => {},
           quality: targetQuality,
           onlyPluginId: settingState.setting['common.apiSource'],
+          fetchMusicId,
         })
       } finally {
         clearTimeout(hedgeTimer)
       }
-      playerActions.setFetchSourceText(`${raceResult.musicInfo.source} 平台 · ${raceResult.apiSourceName ?? '自定义音源'} · ${raceResult.quality}`)
+      playerActions.setFetchSourceText(fetchMusicId ?? musicInfo.id, `${raceResult.musicInfo.source} 平台 · ${raceResult.apiSourceName ?? '自定义音源'} · ${raceResult.quality}`)
       return { url: raceResult.url, musicInfo: raceResult.musicInfo, quality: raceResult.quality, isFromCache: false, verified: raceResult.verified }
     } catch (raceErr: any) {
       if (global.lx.isPlayedStop) throw raceErr
@@ -1021,7 +1031,7 @@ export const handleGetOnlineMusicUrl = async({
   // 没有可抢的音源（未导入任何自定义音源）或不允许换源：走原来的单音源直取。
   return tryGetMusicUrlWithFallback(fallbackQualities)
     .then(({ url, type }) => {
-      playerActions.setFetchSourceText(`${musicInfo.source} 平台 · 内置 · ${type}`)
+      playerActions.setFetchSourceText(fetchMusicId ?? musicInfo.id, `${musicInfo.source} 平台 · 内置 · ${type}`)
       return { musicInfo, url: upgradeWyHttps(url), quality: type, isFromCache: false, verified: false }
     })
     .catch(async(err: any) => {

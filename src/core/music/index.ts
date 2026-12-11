@@ -29,7 +29,7 @@ export const getMusicUrlWithQuality = async({
   quality?: LX.Quality
   isRefresh: boolean
 }): Promise<{ url: string, quality: LX.Quality }> =>
-  resolveOnlineMusicUrl({ musicInfo, quality, isRefresh })
+  resolveOnlineMusicUrl({ musicInfo, quality, isRefresh, silent: true })
 
 // 「本地与下载」专用链路：不走自定义源管理，本地文件优先 + 内置平台直连回退
 const getTaskTarget = (musicInfo: LX.Download.ListItem): localPlay.LocalPlayTarget => {
@@ -50,12 +50,16 @@ export const getMusicUrl = async({
   isRefresh = false,
   onToggleSource,
   allowToggleSource,
+  silent,
+  fetchMusicId,
 }: {
   musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
   isRefresh?: boolean
   quality?: LX.Quality
   onToggleSource?: (musicInfo?: LX.Music.MusicInfoOnline) => void
   allowToggleSource?: boolean
+  silent?: boolean
+  fetchMusicId?: string
 }): Promise<string> => {
   webDAVLog.info('index.ts: getMusicUrl called', {
     isDownload: 'progress' in musicInfo,
@@ -92,7 +96,7 @@ export const getMusicUrl = async({
       isRefresh,
     })
   } else {
-    return getOnlineMusicUrl({ musicInfo, isRefresh, quality, onToggleSource, allowToggleSource })
+    return getOnlineMusicUrl({ musicInfo, isRefresh, quality, onToggleSource, allowToggleSource, silent, fetchMusicId })
   }
 }
 
@@ -105,14 +109,18 @@ export const getMusicUrlInfo = async({
   isRefresh = false,
   onToggleSource,
   allowToggleSource,
+  silent,
+  fetchMusicId,
 }: {
   musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
   isRefresh?: boolean
   quality?: LX.Quality
   onToggleSource?: (musicInfo?: LX.Music.MusicInfoOnline) => void
   allowToggleSource?: boolean
+  silent?: boolean
+  fetchMusicId?: string
 }): Promise<{ url: string, quality: LX.Quality | null }> => {
-  const url = await getMusicUrl({ musicInfo, quality, isRefresh, onToggleSource, allowToggleSource })
+  const url = await getMusicUrl({ musicInfo, quality, isRefresh, onToggleSource, allowToggleSource, silent, fetchMusicId })
   return { url, quality: quality ?? null }
 }
 
