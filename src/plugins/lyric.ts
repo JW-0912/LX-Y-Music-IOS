@@ -78,14 +78,84 @@ const lrcTools = {
       offset: getLyricOffsetMs(), // offset time(ms), default is 150 ms
     })
   },
-  onPlay(line: number, text: string) {
+  // 高亮最短停留（ms）：快段里一行刚亮起就被下一行顶掉时（录屏逐帧实测：
+  // 一行只亮了 1 帧 / 33ms，随即双行连跳、滚动速度翻倍成重影），把下一行
+  // 的显示推迟到本行亮满 300ms 再切。只对「孤立的短停留」生效：下一行自身
+  // 时长 >= 600ms 时才推迟（推迟量 <= 300ms，占其时长比例小、随后自动追回）；
+  // 持续快段（行行都短）不推迟，避免显示越拖越滞后。seek/重锚（force）与
+  // 清行（-1）不推迟，立即落行。currentLineData 立即更新（探针以它为准，
+  // 不能让探针误判失步再锚回来），只推迟 hook 的显示派发。
+  displayedLine: -1,
+  displayedAt: 0,
+  pendingPlayTimer: null as ReturnType<typeof setTimeout> | null,
+  pendingPlayLine: -1,
+  pendingPlayText: '',
+  dispatchPlay(line: number, text: string) {
+    if (line !== this.displayedLine) {
+      this.displayedLine = line
+      this.displayedAt = Date.now()
+    }
+    for (const hook of this.playHooks) hook(line, text)
+  },
+  cancelPendingPlay() {
+    if (this.pendingPlayTimer) {
+      clearTimeout(this.pendingPlayTimer)
+      this.pendingPlayTimer = null
+    }
+    this.pendingPlayLine = -1
+    this.pendingPlayText = ''
+  },
+  flushPendingPlay() {
+    if (!this.pendingPlayTimer) return
+    const line = this.pendingPlayLine
+    const text = this.pendingPlayText
+    this.cancelPendingPlay()
+    if (line >= 0) this.dispatchPlay(line, text)
+  },
+  onPlay(line: number, text: string, force = false) {
     this.currentLineData.line = line
     // console.log(line)
     this.currentLineData.text = text
-    for (const hook of this.playHooks) hook(line, text)
+    if (force || line < 0) {
+      this.cancelPendingPlay()
+      this.dispatchPlay(line, text)
+      return
+    }
+    // 已有待派发的下一行：同行重复回调不提前派发；更新的行到达说明是
+    // 持续快段/追赶跳行，取消待派发、直接显示最新行，不逐行补闪。
+    if (this.pendingPlayTimer) {
+      if (line === this.pendingPlayLine) return
+      this.cancelPendingPlay()
+      this.dispatchPlay(line, text)
+      return
+    }
+    const dwell = Date.now() - this.displayedAt
+    const nextLine = this.currentLines[line + 1]
+    const lineDuration = nextLine ? nextLine.time - (this.currentLines[line]?.time ?? 0) : Infinity
+    if (this.displayedLine >= 0 && line === this.displayedLine + 1 &&
+      dwell < 300 && lineDuration >= 600) {
+      this.pendingPlayLine = line
+      this.pendingPlayText = text
+      this.pendingPlayTimer = setTimeout(() => {
+        this.pendingPlayTimer = null
+        const pendingLine = this.pendingPlayLine
+        const pendingText = this.pendingPlayText
+        this.pendingPlayLine = -1
+        this.pendingPlayText = ''
+        // 期间 currentLineData 已被更新的行覆盖时不回派旧行
+        if (pendingLine >= 0 && this.currentLineData.line === pendingLine) {
+          this.dispatchPlay(pendingLine, pendingText)
+        }
+      }, 300 - dwell)
+      return
+    }
+    this.dispatchPlay(line, text)
   },
   onSetLyric(lines: Lines) {
     this.currentLines = lines
+    this.cancelPendingPlay()
+    this.displayedLine = -1
+    this.displayedAt = 0
     this.currentLineData.line = 0
     this.currentLineData.text = ''
     for (const hook of this.playHooks) hook(-1, '')
@@ -269,6 +339,8 @@ export const pause = () => {
   // console.log('pause')
   lrcTools.isPlay = false
   lrcTools.lrc!.pause()
+  // 暂停时把最短停留待派发的行立即显示，不让高亮停在上一行
+  lrcTools.flushPendingPlay()
 }
 
 /**
@@ -354,7 +426,7 @@ export const anchorLyric = (timeMs: number, isPlaying: boolean, suppressImmediat
     const lines = lrcTools.currentLines
     if (lines.length) {
       const idx = dedupeSameTimestampLine(lines, findLineIndexByTime(lines, timeMs + getLyricOffsetMs()))
-      if (idx >= 0 && !suppressImmediateLine) lrcTools.onPlay(idx, lines[idx]?.text ?? '')
+      if (idx >= 0 && !suppressImmediateLine) lrcTools.onPlay(idx, lines[idx]?.text ?? '', true)
     }
   } catch {}
 }

@@ -440,13 +440,17 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
     // 末位参数 false：统一用非激活行高做基准，切行前后同基准，不会突跳。
     let i = lineRef.current.line
     if (i < 0 || i >= lyricLines.length) i = 0
-    // 预滚动：下一行开口前 120ms 就把滚动目标切到下一行，弹簧提前出发，
-    // 让「下一行到达中心」与「下一行亮起（人声开口）」同一时刻，而不是亮起后
-    // 再花 0.3~0.5s 滑过去（用户 2026-12-11 要求同步）。高亮本身仍由 ticker
-    // 在开口时刻切换，不提前。audioClock 基准下换行时刻 = 下一行 time 减
-    // 补偿量（100 - 偏移，与 playProgress/点行锚点同基准）。
+    // 预滚动：下一行亮起前 120ms 就把滚动目标切到下一行，弹簧提前出发，
+    // 而不是亮起后才开始滑（弹簧到达中心约需 0.5~1s，快段一行只有约 0.9s，
+    // 亮起才出发等于整行都在移动中、还没停稳就被下一行顶走）。高亮本身仍由
+    // ticker 在开口时刻切换，不提前。
+    // 时刻换算（录屏逐帧实测修正）：audioClock = 引擎位置 - (100 - 偏移)，
+    // ticker 在引擎位置 = 下一行 time - 偏移 时亮行，换到 audioClock 基准
+    // 恒为「下一行 time - 100」，与用户偏移设置无关。此前公式写成
+    // time - (100 - 偏移) - 120，默认偏移下只提前 20ms（实测滚动只比高亮
+    // 早 1 帧），120ms 预滚动等于没生效；正确阈值 = time - 100 - 120。
     const nextLine = lyricLines[i + 1]
-    if (nextLine && t >= nextLine.time - (100 - getLyricOffsetMs()) - 120) i += 1
+    if (nextLine && t >= nextLine.time - 220) i += 1
     const continuousOffset = lyricScrollLayoutRef.current.getTargetOffsetPrecise(i, listHeight, lyricLines, 0.5, paddingV, 0, false)
     if (i !== lastContinuousIndexRef.current) {
       lastContinuousIndexRef.current = i
