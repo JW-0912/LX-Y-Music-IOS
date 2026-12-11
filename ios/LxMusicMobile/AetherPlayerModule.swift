@@ -373,15 +373,23 @@ final class AetherPlayerModule: RCTEventEmitter {
       // is accepted; LoadOptions' memberwise init wants httpHeaders
       // before audioOnly (declaration order in AE's PlayerState.swift).
       let resumeAt: Double? = startPosition.doubleValue > 0 ? startPosition.doubleValue : nil
+      // 整首预缓冲（对齐原作者版 AVPlayer maxBuffer 全曲缓存）：AE 默认前向
+      // 缓冲只有约 40s，拖到未缓冲区域要等网络 Range + 重新攒缓冲，真机实测
+      // 静默 1.4~3.6s、进度冻结；原作者版全曲已缓存，拖动即时出声。
+      // forwardBufferSegments 传 Int.max 即整源预缓冲（AE 7.79.1 api.md
+      // Buffering and caching），只预缓冲当前播放的这一首。
+      var options = LoadOptions(
+        httpHeaders: headers,
+        audioOnly: true,
+        autoplay: autoplay.boolValue
+      )
+      options.forwardBufferSegments = Int.max
+      options.retainsSessionCacheAfterStop = true
       do {
         try await engine.load(
           url: url,
           startPosition: resumeAt,
-          options: .init(
-            httpHeaders: headers,
-            audioOnly: true,
-            autoplay: autoplay.boolValue
-          )
+          options: options
         )
         if generation != self.loadGeneration { return } // superseded by a newer openStream
         self.fileLoaded = true
