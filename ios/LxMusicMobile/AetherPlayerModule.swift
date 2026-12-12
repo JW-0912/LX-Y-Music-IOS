@@ -123,6 +123,11 @@ final class AetherPlayerModule: RCTEventEmitter {
     // CI 2026-12-08). This function is @MainActor; both call sites already
     // hop to @MainActor (openStream, setOwnsAudioNowPlaying).
     created.logTag = "lx-y-aether" // AE 7.79.1: `logTag` exists (CI 2026-12-08 only complained about actor isolation, not the property).
+    // 遥控/卡片归 AE 会话：不开 ownsAudioNowPlaying 时 AE 的 AVPlayer
+    // Now Playing 会话照样占卡片，但 remote commands 没绑到该会话，
+    // 锁屏/控制中心按钮灰、状态错（2026-12-13 真机）。必须 load 前设置，
+    // 引擎创建即开。AppDelegate 只写歌词行信息，不再抢遥控。
+    created.ownsAudioNowPlaying = true
     engine = created
     installSubscriptions(created)
     return created

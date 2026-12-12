@@ -883,6 +883,14 @@ static MPRemoteCommandHandlerStatus LXHandleRemoteCommandEvent(NSString *command
   // 歌词换行才可见 —— 用户看到按钮没变、再按发的还是同一个方向（表现为「按一下没反应，
   // 要按两下」；用户 2026-10-03 实锤：正常播放时控制中心 / 灵动岛按钮还是没修复）。
   LXScheduleDeferredNowPlayingCardRepaint();
+  // AE 会话已绑遥控（ownsAudioNowPlaying）：play/pause/toggle 由 AE 直接
+  // 执行并经状态事件同步 JS，这里再投递 JS 会二次翻转。next/previous
+  // AE 不知队列，仍投递 JS。
+  if (LXAetherSessionActive &&
+      ([command isEqualToString:@"play"] || [command isEqualToString:@"pause"] ||
+       [command isEqualToString:@"toggle"])) {
+    return MPRemoteCommandHandlerStatusSuccess;
+  }
   if ([command isEqualToString:@"play"] || [command isEqualToString:@"toggle"]) {
     LXActivateAudioSessionForPlayback();
   }
@@ -902,6 +910,8 @@ static MPRemoteCommandHandlerStatus LXHandleRemoteChangePlaybackPositionEvent(MP
     lxSeekInfoCount = LXNowPlayingInfoCache.count;
   }
   NSLog(@"###LXRemote### recv=seek pos=%.2f elapsed=%.2f state=%ld info=%lu", event.positionTime, lxSeekElapsed, (long)LXNowPlayingState, lxSeekInfoCount);
+  // AE 会话自己处理拖进度（seekEvents.landed 同步歌词时钟），JS 再 seek 一次会二次定位
+  if (LXAetherSessionActive) return MPRemoteCommandHandlerStatusSuccess;
   LXPostRemoteCommandNotification(@"seek", @{
     @"position": @(event.positionTime),
   });
@@ -951,6 +961,9 @@ static void LXReinstallRemoteCommandHandlers(void) {
     dispatch_async(dispatch_get_main_queue(), ^{ LXReinstallRemoteCommandHandlers(); });
     return;
   }
+  // AE 接管期间 removeTarget:nil 会摘掉 AE 会话绑的遥控 target，按钮随即变灰；
+  // 只确保 LX 的 next/previous handler 在，不摘任何 target。
+  if (LXAetherSessionActive) { LXInstallRemoteCommandHandlers(); return; }
   MPRemoteCommandCenter *commandCenter = [MPRemoteCommandCenter sharedCommandCenter];
   [commandCenter.playCommand removeTarget:nil];
   [commandCenter.pauseCommand removeTarget:nil];
@@ -971,7 +984,7 @@ static void LXSyncRemoteCommandAvailability(void) {
   @synchronized (LXLyricLock()) { hasInfo = LXNowPlayingInfoCache.count > 0; }
   // 换歌/重载窗口内元数据缓存会短暂为空，但播放会话仍在 —— 此时必须保持命令可用，
   // 否则耳机/车机按键被系统吞掉（见 LXNowPlayingHasPlaybackSession 注释）。
-  BOOL hasSession = LXNowPlayingHasPlaybackSession;
+  BOOL hasSession = LXNowPlayingHasPlaybackSession || LXAetherSessionActive;
 
   if (!hasInfo && !hasSession) {
     commandCenter.playCommand.enabled = NO;
