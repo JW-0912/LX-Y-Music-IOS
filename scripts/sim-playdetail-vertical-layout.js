@@ -263,47 +263,102 @@ const MEASURED = {
 // ---- 源码契约：marginTop 必须挂在「间隙下边那一行」 ----
 {
   const read = (p) => fs.readFileSync(path.join(__dirname, '..', p), 'utf8').replace(/\r\n/g, '\n')
-  const MINI = read('src/screens/PlayDetail/components/MiniLyric.tsx')
-  const SONG = read('src/screens/PlayDetail/Vertical/components/SongInfo.tsx')
+  const SRC = {
+    mini: read('src/screens/PlayDetail/components/MiniLyric.tsx'),
+    song: read('src/screens/PlayDetail/Vertical/components/SongInfo.tsx'),
+    vertical: read('src/screens/PlayDetail/Vertical/VerticalNew.tsx'),
+    pixel: read('src/utils/pixelRatio.ts'),
+    badge: read('src/components/common/Badge.tsx'),
+    sourceBadge: read('src/screens/PlayDetail/components/SourceQualityBadge.tsx'),
+  }
 
   const lineOf = (src, name) => {
     const at = src.indexOf(`const ${name} = useMemo`)
     return at < 0 ? '' : src.slice(at, src.indexOf('\n', at))
   }
-  const contract = (miniSrc, songSrc) => {
+  const contract = (src) => {
     const out = []
-    const prev = lineOf(miniSrc, 'prevStyle')
-    const cur = lineOf(miniSrc, 'contentStyle')
-    const sub = lineOf(miniSrc, 'subLineStyle')
-    const gapImpl = Number(/const LINE_GAP_NORMAL = (\d+)/.exec(miniSrc)?.[1])
+    const prev = lineOf(src.mini, 'prevStyle')
+    const cur = lineOf(src.mini, 'contentStyle')
+    const sub = lineOf(src.mini, 'subLineStyle')
+    const trans = lineOf(src.mini, 'translationStyle')
+    const gapImpl = Number(/const LINE_GAP_NORMAL = (\d+)/.exec(src.mini)?.[1])
     out.push({ name: 'prev 行样式不带 marginTop（带 = 间隙又落回块顶）', ok: prev.length > 0 && !/marginTop/.test(prev) })
     out.push({ name: '当前行样式带 marginTop', ok: /marginTop: lineGap/.test(cur) })
-    out.push({ name: '翻译/下一行样式带 marginTop', ok: /marginTop: lineGap/.test(sub) })
-    out.push({ name: 'JSX 里 prev 行用 prevStyle（有歌词 + 空占位两处）', ok: (miniSrc.match(/style=\{prevStyle\}/g) || []).length >= 2 })
-    out.push({ name: 'JSX 里当前行用 contentStyle、次级行用 subLineStyle', ok: /style=\{contentStyle\}/.test(miniSrc) && /style=\{subLineStyle\}/.test(miniSrc) })
+    out.push({ name: '下一行样式带 marginTop', ok: /marginTop: lineGap/.test(sub) })
+    out.push({ name: '翻译行样式带 marginTop', ok: /marginTop: lineGap/.test(trans) })
+    out.push({ name: 'JSX 里 prev 行用 prevStyle（有歌词 + 空占位两处）', ok: (src.mini.match(/style=\{prevStyle\}/g) || []).length >= 2 })
+    out.push({ name: 'JSX 里当前行用 contentStyle、次级行用 subLineStyle、翻译行用 translationStyle', ok: /style=\{contentStyle\}/.test(src.mini) && /style=\{subLineStyle\}/.test(src.mini) && /style=\{translationStyle\}/.test(src.mini) })
     out.push({ name: `模型行距与实现一致（实现 ${gapImpl} / 模型 ${LINE_GAP}）`, ok: gapImpl === LINE_GAP })
-    out.push({ name: 'SongInfo 歌名块已上移（marginBottom 30）且小屏仍有独立 override', ok: /marginBottom: 30,/.test(songSrc) && /isSmallWindow && \{ marginTop: 8, marginBottom: 4 \}/.test(songSrc) })
+    out.push({ name: 'SongInfo 歌名块已上移（marginBottom 30）且小屏仍有独立 override', ok: /marginBottom: 30,/.test(src.song) && /isSmallWindow && \{ marginTop: 8, marginBottom: 4 \}/.test(src.song) })
+    // 2026-12-13 封面/信息上下跳修复：每行定死 lineHeight + 封面与实测高度解耦
+    out.push({ name: '迷你歌词四行样式都定死 lineHeight（prev/当前/下一行/翻译）', ok: [prev, cur, sub, trans].every(l => /lineHeight:/.test(l)) })
+    out.push({ name: '整首有翻译时翻译行常驻占位（当前行无翻译不塌高）', ok: /\(translationLine \|\| hasAnyTranslation\)/.test(src.mini) && /translationLine \?\? BLANK/.test(src.mini) })
+    out.push({ name: 'SongInfo 歌名30/歌手18/专辑14 定死 lineHeight', ok: /lineHeight: getFixedLineHeight\(30\)/.test(src.song) && (src.song.match(/lineHeight: getFixedLineHeight\(18\)/g) || []).length >= 2 && /lineHeight: getFixedLineHeight\(14\)/.test(src.song) })
+    out.push({ name: '固定行高 = setSpText × 1.4（PingFang 自然行高，中文外观不变）', ok: /return setSpText\(size\) \* 1\.4/.test(src.pixel) })
+    out.push({ name: '徽标色块定高（固定行高 + padding 4）且文字定死 lineHeight', ok: /height: lineHeight \+ 4/.test(src.badge) && /style=\{\{ lineHeight \}\}/.test(src.badge) })
+    out.push({ name: '徽标行定高 getFixedLineHeight(9) + 4', ok: /height: getFixedLineHeight\(9\) \+ 4/.test(src.sourceBadge) })
+    out.push({ name: '封面上限不再扣信息块实测高度（无 infoHeight/onLayout 实测联动）', ok: !/infoHeight/.test(src.vertical) && /paddingBottom - reservedInfoHeight/.test(src.vertical) })
+    out.push({ name: '预留高度按定版字号逐项算（歌名30/歌手18/专辑14/徽标9/迷你16·20·15）', ok: [30, 18, 14, 9, 16, 20, 15].every(n => new RegExp(`getFixedLineHeight\\(${n}\\)`).test(src.vertical)) })
     return out
   }
-  for (const r of contract(MINI, SONG)) check(r.name, r.ok)
+  for (const r of contract(SRC)) check(r.name, r.ok)
 
   const tampers = [
-    { label: '① marginTop 挪回 prev（这次修的 bug 复发）', file: 'mini', from: 'const prevStyle = useMemo<StyleProp<TextStyle>>(() => ({ textAlign }), [textAlign])', to: 'const prevStyle = useMemo<StyleProp<TextStyle>>(() => ({ textAlign, marginTop: lineGap }), [textAlign, lineGap])' },
+    { label: '① marginTop 挪回 prev（这次修的 bug 复发）', file: 'mini', from: 'const prevStyle = useMemo<StyleProp<TextStyle>>(() => ({ textAlign, lineHeight: neighborLineHeight }), [textAlign, neighborLineHeight])', to: 'const prevStyle = useMemo<StyleProp<TextStyle>>(() => ({ textAlign, marginTop: lineGap, lineHeight: neighborLineHeight }), [textAlign, lineGap, neighborLineHeight])' },
     { label: '② prev 行改回 subLineStyle', file: 'mini', from: 'style={prevStyle}', to: 'style={subLineStyle}' },
-    { label: '③ 次级行样式丢掉 marginTop（下一行间隙消失）', file: 'mini', from: 'const subLineStyle = useMemo<StyleProp<TextStyle>>(() => ({ textAlign, marginTop: lineGap }), [textAlign, lineGap])', to: 'const subLineStyle = useMemo<StyleProp<TextStyle>>(() => ({ textAlign }), [textAlign])' },
+    { label: '③ 次级行样式丢掉 marginTop（下一行间隙消失）', file: 'mini', from: 'const subLineStyle = useMemo<StyleProp<TextStyle>>(() => ({ textAlign, marginTop: lineGap, lineHeight: neighborLineHeight }), [textAlign, lineGap, neighborLineHeight])', to: 'const subLineStyle = useMemo<StyleProp<TextStyle>>(() => ({ textAlign, lineHeight: neighborLineHeight }), [textAlign, neighborLineHeight])' },
     { label: '④ 实现行距改成 16 而模型没跟（模型与实现脱钩）', file: 'mini', from: 'const LINE_GAP_NORMAL = 12', to: 'const LINE_GAP_NORMAL = 16' },
     { label: '⑤ 歌名块 marginBottom 退回 10（本次需求被回滚）', file: 'song', from: 'marginBottom: 30,', to: 'marginBottom: 10,' },
+    { label: '⑥ prev 行丢掉 lineHeight（行高又随歌词内容浮动）', file: 'mini', from: 'const prevStyle = useMemo<StyleProp<TextStyle>>(() => ({ textAlign, lineHeight: neighborLineHeight }), [textAlign, neighborLineHeight])', to: 'const prevStyle = useMemo<StyleProp<TextStyle>>(() => ({ textAlign }), [textAlign])' },
+    { label: '⑦ 封面上限改回扣实测 infoHeight（封面又跟着跳）', file: 'vertical', from: 'const freeSpace = picPageHeight - containerPaddingH - paddingBottom - reservedInfoHeight', to: 'const freeSpace = picPageHeight - containerPaddingH - paddingBottom - infoHeight' },
+    { label: '⑧ 歌名 lineHeight 改成写死数值（与字号缩放脱钩）', file: 'song', from: 'lineHeight: getFixedLineHeight(30)', to: 'lineHeight: 36' },
+    { label: '⑨ 翻译行改回只在当前行有翻译时渲染（整行塌高跳动）', file: 'mini', from: '(translationLine || hasAnyTranslation)', to: 'translationLine' },
+    { label: '⑩ 固定行高倍率改回 1.19（中文行被压矮/裁切）', file: 'pixel', from: 'return setSpText(size) * 1.4', to: 'return setSpText(size) * 1.19' },
   ]
   for (const t of tampers) {
-    const base = t.file === 'mini' ? MINI : SONG
+    const base = SRC[t.file]
     if (!base.includes(t.from)) {
       check(`反例 ${t.label}`, false, '替换未命中：源码已变，反例失效需同步')
       continue
     }
     const patched = base.replace(t.from, t.to)
-    const failed = contract(t.file === 'mini' ? patched : MINI, t.file === 'song' ? patched : SONG).filter(r => !r.ok)
+    const failed = contract({ ...SRC, [t.file]: patched }).filter(r => !r.ok)
     check(`反例 ${t.label} 被拦下`, failed.length > 0, failed.length ? `命中：${failed.map(r => r.name.slice(0, 14)).join('、')}` : '未被任何契约拦下')
   }
+}
+
+// ============================================================================
+console.log('\n' + '='.repeat(78))
+console.log('2026-12-13 本轮：固定行高 + 封面解耦后，信息块高/封面上限恒定')
+console.log('='.repeat(78))
+{
+  // 用户机型 390x844：setSpText(size) = floor(size × min(390/375, 844/667, 1.3)) × 0.9
+  const setSp = (size) => Math.floor(size * Math.min(390 / 375, 844 / 667, 1.3)) * 0.9
+  const fixedLH = (size) => setSp(size) * 1.4 // getFixedLineHeight
+  const naturalLH = (size, cjk) => setSp(size) * (cjk ? 1.4 : 1.19) // PingFang / SF
+  // 信息块预留高度（与 VerticalNew.reservedInfoHeight 同公式）：有专辑、无翻译
+  const reserved = (lh) => 9 // containerPaddingH = scaleSizeW(10)
+    + (20 + 30) + lh(30) + 10 + lh(18) + 10 + lh(14) + 10 + lh(9) + 4 // SongInfo
+    + 8 + 4 * 2 + lh(16) + 12 + lh(20) + 12 + lh(16) // MiniLyric 三行
+  const coverCap = (infoH) => {
+    const free = PAGER_H_FROM_SHOT - 9 - 12 - infoH
+    return free - Math.min(32, Math.max(8, free * 0.08))
+  }
+  const oldCjk = reserved((n) => naturalLH(n, true))
+  // 旧：迷你歌词当前行是拉丁/数字（如作词作曲行）时该行按 SF 量高，其余中文
+  const oldLatinCurrent = oldCjk - (naturalLH(20, true) - naturalLH(20, false))
+  const newH = reserved(fixedLH)
+  console.log(`  信息块高：旧·全中文 ${oldCjk.toFixed(1)}pt / 旧·当前行拉丁 ${oldLatinCurrent.toFixed(1)}pt（差 ${(oldCjk - oldLatinCurrent).toFixed(1)}pt）/ 新·固定行高 ${newH.toFixed(1)}pt`)
+  console.log(`  封面上限：旧·全中文 ${coverCap(oldCjk).toFixed(1)}pt / 旧·当前行拉丁 ${coverCap(oldLatinCurrent).toFixed(1)}pt / 新 ${coverCap(newH).toFixed(1)}pt（恒定）`)
+  check('旧模型复现量测：当前行中/拉丁切换信息块差约 4pt', Math.abs((oldCjk - oldLatinCurrent) - 3.8) < 0.3, `diff=${(oldCjk - oldLatinCurrent).toFixed(2)}`)
+  check('旧模型封面上限随之浮动约 3pt（与量测一致）', Math.abs((coverCap(oldLatinCurrent) - coverCap(oldCjk)) - 3.5) < 0.5)
+  check('新固定行高 = 旧全中文高度（中文外观/位置不变）', Math.abs(newH - oldCjk) < 0.01)
+  check('新封面上限与旧全中文状态一致（封面默认尺寸不变）', Math.abs(coverCap(newH) - coverCap(oldCjk)) < 0.01)
+  check('预留高度下信息块 + 封面上限 + 间距不溢出容器', 9 + coverCap(newH) + newH + 12 <= PAGER_H_FROM_SHOT + 0.01)
+  // 有翻译整首：预留多一行（12 + 固定行高 15），封面上限相应减小但整首恒定
+  const reservedTrans = newH + 12 + fixedLH(15)
+  check('有翻译时预留含翻译行且仍不溢出', 9 + coverCap(reservedTrans) + reservedTrans + 12 <= PAGER_H_FROM_SHOT + 0.01, `reserved=${reservedTrans.toFixed(1)} cap=${coverCap(reservedTrans).toFixed(1)}`)
 }
 
 console.log('\n' + '='.repeat(74))

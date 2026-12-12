@@ -29,7 +29,7 @@ const AnimatedCover = Animated.createAnimatedComponent(FastImage)
  *   会把带 transform 的后代剔除出渲染树。
  * - 不使用 RNN sharedElementTransitions：iOS 上会被原生层劫持成错位大图；封面与导航转场解耦。
  * - 尺寸：基准 min(屏宽 * 0.65, 可用高 * 0.5)，再乘「封面大小」设置（50%~150%，
- *   与横屏 Pic 同一语义）；并用父级量出的可用高度兜底，放大后不会把信息块挤出容器。
+ *   与横屏 Pic 同一语义）；并用父级按信息块预留高度算出的上限兜底，放大后不会把信息块挤出容器。
  */
 export default memo(({ componentId: _componentId, maxCoverHeight = 0 }: { componentId: string, maxCoverHeight?: number }) => {
   const playerMusicInfo = usePlayerMusicInfo()
@@ -76,7 +76,8 @@ export default memo(({ componentId: _componentId, maxCoverHeight = 0 }: { compon
     return Math.min(winWidth * 0.65, availableHeight * 0.5)
   }, [winWidth, winHeight, statusBarHeight])
 
-  // 实际封面尺寸 = 基准 × 百分比，并用父级量出的可用高度封顶
+  // 实际封面尺寸 = 基准 × 百分比，并用父级算出的上限封顶（确定值，
+  // 不随信息块实测高度/歌词换行浮动，见 VerticalNew 的 reservedInfoHeight）
   // （竖屏封面页是「封面贴顶 + 信息块贴底」的 space-between 布局，
   //   放大到 150% 时必须留出信息块高度，否则信息块会被挤出容器压到控制条上）
   const size = useMemo(() => {

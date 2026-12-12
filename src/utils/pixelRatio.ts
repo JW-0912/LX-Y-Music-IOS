@@ -68,6 +68,22 @@ export function setSpText(size: number) {
 }
 
 /**
+ * 固定行高（与 setSpText 同一缩放口径）。
+ *
+ * 不设 lineHeight 时 iOS 按每行实际命中的字体量行高：中文命中 PingFang
+ * （自然行高约 1.4em），拉丁/数字命中 SF（约 1.19em），同一字号下每行
+ * 高度差最多约 0.2em。播放页信息块里迷你歌词逐行换内容，行高跟着浮动
+ * 几 pt，space-between 贴底布局下歌名/徽标上下跳，封面尺寸又被信息块
+ * 实测高度联动着一起跳（2026-12-13 量测：封面约 3pt、歌名/徽标约 4pt）。
+ *
+ * 取 1.4em = PingFang 的自然行高：中文行外观与原来一致，拉丁行被垫到
+ * 同高，不再逐行浮动；也不小于中文字体的自然行高，避免字形被裁。
+ */
+export function getFixedLineHeight(size: number) {
+  return setSpText(size) * 1.4
+}
+
+/**
  * 设置高度
  * @param size  px
  * @returns dp

@@ -13,7 +13,9 @@ import { createStyle } from '@/utils/tools'
 import { useSettingValue } from '@/store/setting/hook'
 import PlayerPlaylist, { type PlayerPlaylistType } from '@/components/player/PlayerPlaylist.tsx'
 import { registerPager } from '@/utils/pagerScrollControl'
-import { scaleSizeW } from '@/utils/pixelRatio'
+import { scaleSizeW, getFixedLineHeight } from '@/utils/pixelRatio'
+import { useLrcSet } from '@/plugins/lyric'
+import { usePlayMusicInfo } from '@/store/player/hook'
 import { useWindowSize } from '@/utils/hooks'
 import { COMPONENT_IDS } from '@/config/constant'
 
@@ -124,10 +126,16 @@ const VerticalNew = memo(({ componentId }: { componentId: string }) => {
 
   const containerPaddingH = useMemo(() => scaleSizeW(10), [])
   const isSmallWindow = winHeight < 700
-  // 封面页容器与歌曲信息块的实际高度：用于给「封面大小」设置算一个安全上限，
-  // 保证封面放大到 150% 时也不会把 flexShrink:0 的信息块挤出容器、压到控制条上。
+  // 封面页容器高度：用于给「封面大小」设置算一个安全上限，保证封面放大到
+  // 150% 时也不会把 flexShrink:0 的信息块挤出容器、压到控制条上。
+  // 上限只扣「按定版字号/行距算出的信息块预留高度」（见下方
+  // reservedInfoHeight），**不再扣信息块的实测高度**：实测高度会随迷你
+  // 歌词逐行内容浮动几 pt（iOS 按命中字体量行高），封面被上限卡着时就
+  // 跟着在两个尺寸间跳（2026-12-13 量测约 3pt）。预留高度是确定值，
+  // 同一首歌内封面尺寸恒定；信息块各行也已定死 lineHeight，不再浮动。
   const [picPageHeight, setPicPageHeight] = useState(0)
-  const [infoHeight, setInfoHeight] = useState(0)
+  const lyricLines = useLrcSet()
+  const playMusicInfo = usePlayMusicInfo()
   // 歌曲信息块（歌名/歌手/专辑 + 迷你歌词）整体上移。
   // picPageContainerNew 用 justifyContent:'space-between'（封面贴顶、信息块贴底），
   // 容器高度里扣掉 paddingBottom 后，剩余的多余空间全部落到「封面 ↔ 信息块」的中缝上，
@@ -152,16 +160,46 @@ const VerticalNew = memo(({ componentId }: { componentId: string }) => {
   const pageBottomPadding = useMemo(() => ({
     paddingBottom: isSmallWindow ? 0 : PAGE_BOTTOM_PADDING,
   }), [isSmallWindow])
+  // 信息块预留高度：按定版数值逐项算出，与 SongInfo / MiniLyric /
+  // SourceQualityBadge 的实际布局一一对应（改那边字号/行距/间距时须同步这里，
+  // 契约 scripts/sim-playdetail-vertical-layout.js 会校验关键数值）。
+  // 专辑行/翻译行只在整首歌有专辑/有翻译时计入——两者都是整首恒定的，
+  // 不会随播放进度或歌词换行变化。
+  const reservedInfoHeight = useMemo(() => {
+    const musicInfo = playMusicInfo.musicInfo
+      ? ('progress' in playMusicInfo.musicInfo ? playMusicInfo.musicInfo.metadata.musicInfo : playMusicInfo.musicInfo)
+      : null
+    const hasAlbum = !!(musicInfo?.meta?.albumName || musicInfo?.albumName)
+    const hasTranslation = lyricLines.some(line => line.extendedLyrics.length > 0 && !!line.extendedLyrics[0])
+    // SongInfo：marginTop/marginBottom（小屏 override 8/4）+ 歌名 30 + 行距 10
+    // + 歌手 18 + 行距 10 + 专辑 14（有才计）+ 徽标行 marginTop 10 + 徽标高
+    // （固定行高 + 上下 padding 各 2）。行高统一 getFixedLineHeight(字号)。
+    const songInfoHeight = (isSmallWindow ? 8 + 4 : 20 + 30) +
+      getFixedLineHeight(30) + 10 +
+      getFixedLineHeight(18) + 10 +
+      (hasAlbum ? getFixedLineHeight(14) : 0) +
+      10 + getFixedLineHeight(9) + 4
+    // MiniLyric：marginTop 8 + paddingVertical 4×2 + 各行固定行高 + 行距
+    // （正常 12 / 小屏 6，挂在间隙下边那一行）。正常三行 16/20/16，
+    // 小屏只显示当前行 17；翻译行 15（小屏 14）整首有翻译才计入。
+    const miniLyricHeight = 8 + 4 * 2 + (isSmallWindow
+      ? getFixedLineHeight(17) + (hasTranslation ? 6 + getFixedLineHeight(14) : 0)
+      : getFixedLineHeight(16) + 12 + getFixedLineHeight(20) +
+        (hasTranslation ? 12 + getFixedLineHeight(15) : 0) +
+        12 + getFixedLineHeight(16))
+    // infoContainer 的 marginTop = containerPaddingH
+    return containerPaddingH + songInfoHeight + miniLyricHeight
+  }, [playMusicInfo, lyricLines, isSmallWindow, containerPaddingH])
   const maxCoverHeight = useMemo(() => {
-    if (picPageHeight <= 0 || infoHeight <= 0) return 0
+    if (picPageHeight <= 0) return 0
     const paddingBottom = isSmallWindow ? 0 : PAGE_BOTTOM_PADDING
-    const freeSpace = picPageHeight - containerPaddingH - paddingBottom - infoHeight
+    const freeSpace = picPageHeight - containerPaddingH - paddingBottom - reservedInfoHeight
     // 留一点「封面 ↔ 信息块」的呼吸间距：取剩余空间的 8%，最多 32pt、最少 8pt。
     // 间距取得小是为了尽量把剩余空间让给「封面大小」设置——竖屏封面页的可用余量
-    // 主要由「容器高 − 信息块高」决定，余量本身就不大。
+    // 主要由「容器高 − 信息块预留高」决定，余量本身就不大。
     const gap = Math.min(32, Math.max(8, freeSpace * 0.08))
     return Math.max(0, freeSpace - gap)
-  }, [picPageHeight, infoHeight, containerPaddingH, isSmallWindow])
+  }, [picPageHeight, reservedInfoHeight, containerPaddingH, isSmallWindow])
 
   return (
     <>
@@ -189,18 +227,11 @@ const VerticalNew = memo(({ componentId }: { componentId: string }) => {
               }}
             >
               <View style={styles.picContainer}>
-                {/* 移植用户实测正常的 v20260826（e58d1ab1）VerticalOld 封面用法：
-                    不传 maxCoverHeight，让 Pic 内部按 isNewUI=false 计算封面尺寸
-                    （50% 高/85% 宽，container 居中布局）——这正是参考版封面正常的分支。 */}
+                {/* maxCoverHeight 是按信息块预留高度算出的确定值上限（见上方
+                    reservedInfoHeight），不随信息块实测高度/歌词换行浮动。 */}
                 <Pic componentId={componentId} maxCoverHeight={maxCoverHeight} />
               </View>
-              <View
-                style={[styles.infoContainer, { paddingHorizontal: containerPaddingH, marginTop: containerPaddingH }]}
-                onLayout={({ nativeEvent }) => {
-                  const h = Math.round(nativeEvent.layout.height)
-                  if (h > 0 && h !== infoHeight) setInfoHeight(h)
-                }}
-              >
+              <View style={[styles.infoContainer, { paddingHorizontal: containerPaddingH, marginTop: containerPaddingH }]}>
                 <SongInfo componentId={componentId} />
                 <MiniLyric
                   onPress={handleSwitchToLyricPage}

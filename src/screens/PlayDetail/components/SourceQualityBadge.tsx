@@ -6,6 +6,7 @@ import { useI18n } from '@/lang'
 import { getPlayQuality } from '@/core/music/utils'
 import Badge, { type BadgeType } from '@/components/common/Badge'
 import { createStyle } from '@/utils/tools'
+import { getFixedLineHeight } from '@/utils/pixelRatio'
 
 // 平台英文缩写映射（用户指定：酷狗=KG，网易=WY，企鹅=QQ，酷我=KW，咪咕=MG）
 const SOURCE_ABBR: Record<string, string> = {
@@ -85,10 +86,13 @@ export default memo(() => {
     }
   }, [musicInfo, playQuality, t])
 
-  if (!musicInfo) return null
+  // 徽标行定高（与 Badge 色块同口径：固定行高 + 上下 padding 各 2），
+  // 无歌曲信息时也占位，避免信息块高度在取链/切歌瞬间浮动、整块上下跳。
+  const rowStyle = [styles.row, { height: getFixedLineHeight(9) + 4 }]
+  if (!musicInfo) return <View style={rowStyle} />
 
   return (
-    <View style={styles.row}>
+    <View style={rowStyle}>
       {fetchSourceText
         ? <>
             <Badge type="secondary" bgColor="#b22222">{fetchSourceText.split(' · ').slice(1, -1).join(' · ')}</Badge>

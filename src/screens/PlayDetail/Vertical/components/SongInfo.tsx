@@ -10,6 +10,7 @@ import { handleLikeMusic, handleTxLikeMusic, handleKgLikeMusic, handleShowArtist
 import playerState from '@/store/player/state'
 import { useIsWyLiked, useIsTxLiked, useIsKgLiked } from '@/store/user/hook'
 import { useWindowSize } from '@/utils/hooks'
+import { getFixedLineHeight } from '@/utils/pixelRatio'
 import SourceQualityBadge from '../../components/SourceQualityBadge'
 
 export default memo(({ componentId }: { componentId: string }) => {
@@ -89,6 +90,9 @@ export default memo(({ componentId }: { componentId: string }) => {
     toast('已复制')
   }, [songName, artistText])
 
+  // 歌名/歌手/专辑每行定死 lineHeight（getFixedLineHeight）：不设时 iOS 按
+  // 命中的字体量行高（PingFang 约 1.4em / SF 约 1.19em），切歌/换内容时
+  // 信息块总高浮动，贴底布局下整块上下跳。字号与行距（各 10）保持定版不变。
   return (
     <View style={[styles.container, isSmallWindow && { marginTop: 8, marginBottom: 4 }]}>
       <View style={styles.songNameRow}>
@@ -97,7 +101,7 @@ export default memo(({ componentId }: { componentId: string }) => {
             numberOfLines={1}
             size={30}
             color={theme['c-font']}
-            style={styles.songName}
+            style={[styles.songName, { lineHeight: getFixedLineHeight(30) }]}
           >
             {songName}
           </Text>
@@ -114,7 +118,7 @@ export default memo(({ componentId }: { componentId: string }) => {
           <View style={styles.artistRow}>
             {artists.map((artist, index) => (
               <TouchableOpacity key={artist.id || index} onPress={() => { handleArtistPress(artist) }}>
-                <Text numberOfLines={1} size={18} color={(theme as unknown as Record<string, string>)['c-font-secondary']}>
+                <Text numberOfLines={1} size={18} color={(theme as unknown as Record<string, string>)['c-font-secondary']} style={{ lineHeight: getFixedLineHeight(18) }}>
                   {artist.name}
                   {index < artists.length - 1 ? '、' : ''}
                 </Text>
@@ -123,7 +127,7 @@ export default memo(({ componentId }: { componentId: string }) => {
           </View>
         ) : (
           <TouchableOpacity onPress={() => { void handleShowArtistDetail(componentId, musicInfo as LX.Music.MusicInfoOnline) }}>
-            <Text numberOfLines={1} size={18} color={(theme as unknown as Record<string, string>)['c-font-secondary']}>
+            <Text numberOfLines={1} size={18} color={(theme as unknown as Record<string, string>)['c-font-secondary']} style={{ lineHeight: getFixedLineHeight(18) }}>
               {artistText}
             </Text>
           </TouchableOpacity>
@@ -132,7 +136,7 @@ export default memo(({ componentId }: { componentId: string }) => {
 
       {albumName ? (
         <TouchableOpacity onPress={handleAlbumPress} disabled={musicInfo?.source !== 'wy' && musicInfo?.source !== 'tx' && musicInfo?.source !== 'kg'}>
-          <Text numberOfLines={1} size={14} color={(theme as unknown as Record<string, string>)['c-font-secondary']}>
+          <Text numberOfLines={1} size={14} color={(theme as unknown as Record<string, string>)['c-font-secondary']} style={{ lineHeight: getFixedLineHeight(14) }}>
             {`《${albumName}》`}
           </Text>
         </TouchableOpacity>

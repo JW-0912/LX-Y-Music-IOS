@@ -6,6 +6,7 @@ import { useTheme } from '@/store/theme/hook'
 import Text from '@/components/common/Text'
 import { useSettingValue } from '@/store/setting/hook'
 import { useWindowSize } from '@/utils/hooks'
+import { getFixedLineHeight } from '@/utils/pixelRatio'
 
 // 迷你歌词显示「上一行 / 当前行 / 下一行」三行，字号比原先明显放大。
 // 相邻行只做弱化显示（保持整体高度稳定，不因首/末行缺行而抖动）。
@@ -55,14 +56,29 @@ const MiniLyric = ({ onPress, style }: { onPress?: () => void, style?: any }) =>
     }
   }, [activeLine, lyricLines])
 
+  // 整首歌只要有任一行带翻译，就常驻翻译行（当前行没翻译时用空占位）：
+  // 否则翻译行时有时无，信息块高度逐行跳一整行（约 31pt），歌名/封面跟着跳。
+  // 整首无翻译的歌不占位，外观与原来一致。
+  const hasAnyTranslation = useMemo(
+    () => lyricLines.some(line => line.extendedLyrics.length > 0 && !!line.extendedLyrics[0]),
+    [lyricLines],
+  )
+
   const activeColor = theme.isDark ? theme['c-font'] : theme['c-primary']
   const inactiveColor = theme['c-font-label']
   const lineGap = isSmallWindow ? LINE_GAP_SMALL : LINE_GAP_NORMAL
+  // 每行定死 lineHeight：不设时 iOS 按该行命中的字体量行高（PingFang 约
+  // 1.4em / SF 约 1.19em），换行时信息块总高浮动几 pt，贴底布局下歌名/
+  // 徽标上下跳。定死后每行高度只由字号决定，与歌词内容无关。
+  const neighborLineHeight = getFixedLineHeight(font.neighbor)
+  const currentLineHeight = getFixedLineHeight(font.current)
+  const translationLineHeight = getFixedLineHeight(font.translation)
   // 容器与行内样式用 useMemo 缓存，避免每次渲染生成新对象（对齐项目样式规范）。
-  // prev 行**不带** marginTop；current / 翻译 / next 各带一份 ⇒ 两个间隙各得一份（见文件头说明）。
-  const prevStyle = useMemo<StyleProp<TextStyle>>(() => ({ textAlign }), [textAlign])
-  const contentStyle = useMemo<StyleProp<TextStyle>>(() => ({ textAlign, marginTop: lineGap }), [textAlign, lineGap])
-  const subLineStyle = useMemo<StyleProp<TextStyle>>(() => ({ textAlign, marginTop: lineGap }), [textAlign, lineGap])
+  // prev 行**不带** marginTop；current / 翻译 / next 各带一份 ⇒ 每个间隙各得一份（见文件头说明）。
+  const prevStyle = useMemo<StyleProp<TextStyle>>(() => ({ textAlign, lineHeight: neighborLineHeight }), [textAlign, neighborLineHeight])
+  const contentStyle = useMemo<StyleProp<TextStyle>>(() => ({ textAlign, marginTop: lineGap, lineHeight: currentLineHeight }), [textAlign, lineGap, currentLineHeight])
+  const subLineStyle = useMemo<StyleProp<TextStyle>>(() => ({ textAlign, marginTop: lineGap, lineHeight: neighborLineHeight }), [textAlign, lineGap, neighborLineHeight])
+  const translationStyle = useMemo<StyleProp<TextStyle>>(() => ({ textAlign, marginTop: lineGap, lineHeight: translationLineHeight }), [textAlign, lineGap, translationLineHeight])
   // 空占位必须用不换行空格：RN 里空字符串的 <Text> 高度为 0，起不到占位作用。
   const BLANK = '\u00A0'
 
@@ -95,14 +111,14 @@ const MiniLyric = ({ onPress, style }: { onPress?: () => void, style?: any }) =>
           >
             {currentLine}
           </Text>
-          {translationLine && (
+          {(translationLine || hasAnyTranslation) && (
             <Text
               size={font.translation}
               color={activeColor}
-              style={subLineStyle}
+              style={translationStyle}
               numberOfLines={1}
             >
-              {translationLine}
+              {translationLine ?? BLANK}
             </Text>
           )}
           {showNeighbor && (
@@ -128,6 +144,11 @@ const MiniLyric = ({ onPress, style }: { onPress?: () => void, style?: any }) =>
           <Text size={font.current} color={theme['c-font-label']} style={contentStyle} numberOfLines={1}>
             ...
           </Text>
+          {hasAnyTranslation && (
+            <Text size={font.translation} color={inactiveColor} style={translationStyle} numberOfLines={1}>
+              {BLANK}
+            </Text>
+          )}
           {showNeighbor && (
             <Text size={font.neighbor} color={inactiveColor} style={subLineStyle} numberOfLines={1}>
               {BLANK}
