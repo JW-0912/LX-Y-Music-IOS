@@ -47,12 +47,11 @@ export default {
   allPage: 1,
 
   musicSearch(str, page, limit) {
-    const searchRequest = eapiRequest('/api/search/song/list/page', {
-      keyword: str,
-      needCorrect: '1',
-      channel: 'typing',
+    // /api/search/song/list/page 现返回 code 400「搜索结果空」，改用 cloudsearch
+    const searchRequest = eapiRequest('/api/cloudsearch/pc', {
+      s: str,
+      type: 1,
       offset: limit * (page - 1),
-      scene: 'normal',
       total: page == 1,
       limit,
     })
@@ -92,7 +91,7 @@ export default {
 
     return rawList.map(item => {
       // console.log('[网易云原始数据]', JSON.stringify(item, null, 2))
-      item = item.baseInfo.simpleSongData
+      item = item.baseInfo?.simpleSongData || item
 
       const types = []
       const _types = {}
@@ -164,14 +163,14 @@ export default {
         console.log('retry search:', retryNum)
         return this.search(str, page, limit, retryNum, options)
       }
-      let list = this.handleResult(result.data.resources || [])
+      let list = this.handleResult(result.result?.songs || result.data?.resources || [])
       if (!list) return this.search(str, page, limit, retryNum, options)
       if (page === 1 && options.enableSerpApi) {
         const serpList = await this.searchBySerpApi(str)
         if (serpList.length) list = uniqueListBySongId([...serpList, ...list])
       }
 
-      this.total = Math.max(result.data.totalCount || 0, list.length)
+      this.total = Math.max(result.result?.songCount || result.data?.totalCount || 0, list.length)
       this.page = page
       this.allPage = this.total ? Math.ceil(this.total / this.limit) : 0
 
