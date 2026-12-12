@@ -1,0 +1,31 @@
+version: 2.1
+jobs:
+  build-ios:
+    macos:
+      xcode: 26.4.0
+    resource_class: macos.m4pro.medium
+    environment:
+      NO_FLIPPER: "1"
+    steps:
+      - checkout
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: cd ios && pod install --repo-update
+      - run:
+          name: Build IPA
+          command: |
+            mkdir -p build
+            xcodebuild -workspace ios/LxMusicMobile.xcworkspace -scheme LxMusicMobile -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build/DerivedData CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO clean build
+            APP_PATH=$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' -print -quit)
+            mkdir -p build/Payload && cp -R "$APP_PATH" build/Payload/
+            cd build && zip -qry LX-Y.ipa Payload
+      - store_artifacts:
+          path: build/LX-Y.ipa
+workflows:
+  ios:
+    jobs:
+      - build-ios:
+          filters:
+            branches:
+              only: orig-single
