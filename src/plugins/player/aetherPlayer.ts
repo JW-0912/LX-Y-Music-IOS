@@ -243,9 +243,10 @@ export const prefetchAetherPlayback = async(musicInfo: LX.Player.PlayMusic, url:
 }
 
 export const startAetherPlayback = async(musicInfo: LX.Player.PlayMusic, url: string, position: number, autoplay = true, quality: LX.Quality | null = null) => {
-  // reset 只取消上一首在途下载、清状态，不删已下完的正式缓存文件——
-  // 同 URL 重播时刚要用的缓存必须留住（见 invalidateCacheDownload）。
-  await resetAetherPlayback().catch(() => {})
+  // 只取消上一首在途下载，不调原生 reset：reset/engine.stop() 会拆
+  // NowPlaying 会话（灵动岛缩回再弹出），新 load() 本就替换旧会话。
+  // 已下完的正式缓存文件保留复用（见 invalidateCacheDownload）。
+  invalidateCacheDownload()
   const nextTrackId = `aether://${getMusicInfo(musicInfo).id}`
   const playbackContext: AetherPlaybackContext = {
     musicInfo,
@@ -366,24 +367,22 @@ export const seekAetherPlayback = async(position: number) => {
   // 重新 load（本地 seek 即时），之后所有 seek 都走本地源照常 seekAether。
   // 切源失败回退远程 seek，绝不让缓存问题堵死 seek。
   if (state && state.trackId == currentTrackId && state.downloadComplete && !state.usingLocal) {
-    if (await RNFS.exists(state.localPath).catch(() => false)) {
-      // exists 期间可能切歌：状态已不是当前 track 就不许再切源
-      if (cacheState == state && currentTrackId == state.trackId) {
-        const autoplay = currentState == 'playing' || currentState == 'buffering'
-        try {
-          await openAetherStream(`file://${state.localPath}`, {}, settingState.setting['player.volume'], settingState.setting['player.playbackRate'], autoplay, Math.max(0, position))
-          if (cacheState == state && currentTrackId == state.trackId) {
-            state.usingLocal = true
-            currentState = autoplay ? 'buffering' : 'paused'
-          }
-          return position
-        } catch {
-          if (currentTrackId != state.trackId) return position
-          // 回退下方远程 seek
+    // downloadComplete 置位前已 stat 验证大小，不再多一次 exists 桥往返
+    if (cacheState == state && currentTrackId == state.trackId) {
+      const autoplay = currentState == 'playing' || currentState == 'buffering'
+      try {
+        await openAetherStream(`file://${state.localPath}`, {}, settingState.setting['player.volume'], settingState.setting['player.playbackRate'], autoplay, Math.max(0, position))
+        if (cacheState == state && currentTrackId == state.trackId) {
+          state.usingLocal = true
+          currentState = autoplay ? 'buffering' : 'paused'
         }
-      } else if (currentTrackId != state.trackId) {
         return position
+      } catch {
+        if (currentTrackId != state.trackId) return position
+        // 回退下方远程 seek
       }
+    } else if (currentTrackId != state.trackId) {
+      return position
     }
   }
   return seekAether(position)

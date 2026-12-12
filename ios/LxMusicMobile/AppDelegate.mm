@@ -688,6 +688,9 @@ static NSURLSessionDataTask *LXNowPlayingArtworkTask = nil;
 static NSMutableDictionary *LXNowPlayingInfoCache = nil;
 static NSString *LXNowPlayingArtworkPath = nil;
 static NSUInteger LXNowPlayingArtworkRequestId = 0;
+// 封面占位标记：切歌新封面未下好时用上一首封面顶着（不闪系统图标），
+// 占位不是真封面——同 URL 早退判定与下载失败处理都要认它。
+static BOOL LXNowPlayingArtworkIsPlaceholder = NO;
 static MPNowPlayingPlaybackState LXNowPlayingState = MPNowPlayingPlaybackStateStopped;
 // 「有播放会话」≠「有元数据缓存」：nativeFlac 换歌会 reset → 清缓存 → 等远端流打开后重新发布。
 // 这期间缓存为空但会话仍在；若按缓存为空立刻全关遥控命令，耳机/车机按键会被系统吞掉（连
@@ -1233,6 +1236,7 @@ static void LXApplyNowPlayingArtwork(UIImage *image, NSUInteger requestId) {
     @synchronized (LXLyricLock()) {
       NSMutableDictionary *info = LXNowPlayingMutableInfo();
       info[MPMediaItemPropertyArtwork] = artwork;
+      LXNowPlayingArtworkIsPlaceholder = NO;
     }
     // ⚠️ 只「合并 + 重发」，**绝不置空 nowPlayingInfo**（重构 2026-10-06）：
     // 置空 = 告诉系统「本 App 没有播放信息」，系统会就此把这份媒体会话拆掉 ——
@@ -1295,11 +1299,18 @@ static void LXSetNowPlayingArtwork(NSString *artworkPath) {
     NSMutableDictionary *info = LXNowPlayingMutableInfo();
     BOOL hasArtwork = info[MPMediaItemPropertyArtwork] != nil;
     if (!artworkPath.length && LXNowPlayingArtworkPath == nil && !hasArtwork) return;
-    if (artworkPath.length && [artworkPath isEqualToString:LXNowPlayingArtworkPath] && (hasArtwork || LXNowPlayingArtworkTask != nil)) return;
+    if (artworkPath.length && [artworkPath isEqualToString:LXNowPlayingArtworkPath] && ((hasArtwork && !LXNowPlayingArtworkIsPlaceholder) || LXNowPlayingArtworkTask != nil)) return;
 
     LXCancelNowPlayingArtworkTask();
     LXNowPlayingArtworkRequestId += 1;
-    [info removeObjectForKey:MPMediaItemPropertyArtwork];
+    // 新封面未下好前用上一首封面顶着，不先删（删了就闪系统音频图标）；
+    // 无新封面路径时才删。占位标记防早退误判/失败后错封面常驻。
+    if (artworkPath.length && hasArtwork) {
+      LXNowPlayingArtworkIsPlaceholder = YES;
+    } else {
+      [info removeObjectForKey:MPMediaItemPropertyArtwork];
+      LXNowPlayingArtworkIsPlaceholder = NO;
+    }
     LXNowPlayingArtworkPath = artworkPath.length ? [artworkPath copy] : nil;
     LXApplyNowPlayingInfo();
   }
@@ -1327,7 +1338,18 @@ static void LXSetNowPlayingArtwork(NSString *artworkPath) {
         // 条件含「任务在途」，不清的话后续每次元数据发布都以为还在下载、
         // 永远不重试，封面整首缺失。清掉后下一行歌词的元数据发布即重试。
         dispatch_async(dispatch_get_main_queue(), ^{
-          if (requestId == LXNowPlayingArtworkRequestId) LXNowPlayingArtworkTask = nil;
+          if (requestId != LXNowPlayingArtworkRequestId) return;
+          LXNowPlayingArtworkTask = nil;
+          // 占位封面下载失败：删掉占位退回系统图标并清标记，
+          // 下一行元数据发布会重试下载，不让错封面常驻。
+          if (LXNowPlayingArtworkIsPlaceholder) {
+            @synchronized (LXLyricLock()) {
+              NSMutableDictionary *info = LXNowPlayingMutableInfo();
+              [info removeObjectForKey:MPMediaItemPropertyArtwork];
+              LXNowPlayingArtworkIsPlaceholder = NO;
+            }
+            LXApplyNowPlayingInfo();
+          }
         });
         return;
       }
@@ -1611,6 +1633,7 @@ static void LXClearNowPlayingInfo(void) {
     LXCancelNowPlayingArtworkTask();
     LXNowPlayingArtworkRequestId += 1;
     LXNowPlayingArtworkPath = nil;
+    LXNowPlayingArtworkIsPlaceholder = NO;
     LXNowPlayingInfoCache = nil;
     LXNowPlayingSongLine = nil;
     LXNowPlayingState = MPNowPlayingPlaybackStateStopped;
@@ -1673,10 +1696,14 @@ static void LXHandleTrackPlayerLifecycleNotification(NSNotification *notificatio
     LXNowPlayingEnginePlaying = NO;
   }
 
-  if ([event isEqualToString:@"destroy"] || [event isEqualToString:@"reset"]) {
-    // destroy = 会话结束；reset = nativeFlac 换歌中途，缓存要清但会话仍在（见静态标志注释）
-    if ([event isEqualToString:@"destroy"]) LXNowPlayingHasPlaybackSession = NO;
+  if ([event isEqualToString:@"destroy"]) {
+    LXNowPlayingHasPlaybackSession = NO;
     LXClearNowPlayingInfo();
+    return;
+  }
+  if ([event isEqualToString:@"reset"]) {
+    // reset = 换歌中途（RNTP/nativeFlac），会话仍在：不清缓存/中心，
+    // 否则灵动岛缩回去、新歌 load 后再弹出来。新元数据整包覆盖旧的。
     return;
   }
 

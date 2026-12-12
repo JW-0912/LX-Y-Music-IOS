@@ -352,10 +352,9 @@ final class AetherPlayerModule: RCTEventEmitter {
         return
       }
 
-      // A previous session, if any, is torn down by the new load()
-      // (load replaces the session). An explicit stop() first keeps the
-      // state machine clean if the previous load is still in flight.
-      engine.stop()
+      // 不显式 stop()：stop 拆 NowPlaying 会话，切歌时灵动岛缩回再
+      // 弹出。load() 本就替换旧会话（在途旧 load 被取消，见下方
+      // CancellationError 处理）。
       self.currentURL = urlString
       engine.volume = volume.floatValue
 
@@ -667,6 +666,12 @@ final class AetherPlayerModule: RCTEventEmitter {
         engine.setAudioNowPlayingInfo(info)
         resolve(nil)
         return
+      }
+      // 新封面未下好前用上一首封面顶着，不发无封面版（否则灵动岛
+      // 先闪系统音频图标、封面到了再换）。下载完成下方自然替换；
+      // 下载失败清在途标记，下一行元数据发布重试，占位多留一会儿。
+      if let placeholder = self.nowPlayingArtwork {
+        info[MPMediaItemPropertyArtwork] = placeholder
       }
       engine.setAudioNowPlayingInfo(info)
       resolve(nil)

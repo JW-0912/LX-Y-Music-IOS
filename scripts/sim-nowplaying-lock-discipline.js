@@ -222,7 +222,7 @@ const tamperCases = [
     '  {\n    NSNumber *rate = [LXNowPlayingInfoCache[MPNowPlayingInfoPropertyPlaybackRate]',
   ), '自持锁'],
   ['封面写入退回无锁（直接改字典）', (s) => s.replace(
-    '    // 持锁写：歌词时钟线程同时读写同一份缓存（NSMutableDictionary 非线程安全）\n    @synchronized (LXLyricLock()) {\n      NSMutableDictionary *info = LXNowPlayingMutableInfo();\n      info[MPMediaItemPropertyArtwork] = artwork;\n    }',
+    '    // 持锁写：歌词时钟线程同时读写同一份缓存（NSMutableDictionary 非线程安全）\n    @synchronized (LXLyricLock()) {\n      NSMutableDictionary *info = LXNowPlayingMutableInfo();\n      info[MPMediaItemPropertyArtwork] = artwork;\n      LXNowPlayingArtworkIsPlaceholder = NO;\n    }',
     '    NSMutableDictionary *info = LXNowPlayingMutableInfo();\n    info[MPMediaItemPropertyArtwork] = artwork;',
   ), '无锁访问'],
   ['收敛打点退回无锁读 count', (s) => s.replace(

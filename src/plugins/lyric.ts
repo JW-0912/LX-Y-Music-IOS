@@ -246,7 +246,20 @@ export const getWordState = (
   return { index: words.length - 1, progress: 1 }
 }
 
+// 词曲版权 credits 行过滤：带「标签+冒号」的署名行不参与滚动/高亮，
+// 否则整屏大半是 credits、正文被顶偏，同 timestamp 多行署名还白占行高。
+// 只删标签行不删无标签正文；解析前对四份文本同删，保证行号/翻译/逐字对齐。
+const CREDITS_LINE_RE = /^\s*(\[[0-9:.]+\]\s*)*(作词|作曲|编曲|制作人?|监制|演唱|词|曲|版权|发行|出品|混音|录音|母带|和声|Lyrics?|Music|Composer|Arranger|Producer|Written by|Composed by)\s*[:：]/i
+const stripCreditsLines = (text?: string | null): string | undefined => {
+  if (!text) return text ?? undefined
+  return text.split('\n').filter(line => !CREDITS_LINE_RE.test(line)).join('\n')
+}
+
 export const setLyric = (lyric: string, translation?: string, romalrc?: string, lxLyric?: string | null) => {
+  lyric = stripCreditsLines(lyric) ?? ''
+  translation = stripCreditsLines(translation)
+  romalrc = stripCreditsLines(romalrc)
+  lxLyric = stripCreditsLines(lxLyric)
   // 切歌判定：新歌词文本与上一首不同 → 这是切歌（新歌的 LRC），不是同首歌词刷新。
   // 必须在覆盖 lyricText 之前取旧值。
   const isNewLyric = lyric !== lrcTools.lyricText

@@ -351,7 +351,9 @@ const debouncePlay = debounceBackgroundTimer((musicInfo: LX.Player.PlayMusic) =>
     if (musicInfo.id != playerState.playMusicInfo.musicInfo?.id) return
     setStatusText(global.i18n.t('lyric__load_error'))
   })
-}, 50)
+  // 切歌防抖 50ms→0：同 tick 连切仍合并，正常切歌不再白等 50ms；
+  // 竞态已有 gettingUrlId/musicInfo.id 守卫。
+}, 0)
 
 // 处理音乐播放
 const handlePlay = async() => {
@@ -381,7 +383,10 @@ const handlePlay = async() => {
 
   if (!musicInfo) return
 
-  await setStop()
+  // 切歌只暂停旧歌、不断会话：setStop 会 engine.stop() 拆 NowPlaying
+  // 会话，取链几秒里灵动岛缩回去、load 后再弹出来。暂停保留卡片，
+  // 新资源 load() 本就替换旧会话。真停止走 handleToggleStop。
+  await setPause()
   global.app_event.pause()
 
   clearDelayNextTimeout()

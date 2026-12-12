@@ -21,7 +21,7 @@ import { updateSetting } from '@/core/common'
 import { useTheme } from '@/store/theme/hook'
 import { useSettingValue } from '@/store/setting/hook'
 import { AnimatedColorText } from '@/components/common/Text'
-import { setSpText } from '@/utils/pixelRatio'
+import { getFixedLineHeight } from '@/utils/pixelRatio'
 import settingState from '@/store/setting/state'
 import playerState from '@/store/player/state'
 import { useWindowSize } from '@/utils/hooks'
@@ -91,7 +91,8 @@ const LrcLine = memo(
     const textAlign = useSettingValue('playDetail.style.align')
     const isActive = activeLine == lineNum
     const size = lrcFontSize / 10
-    const lineHeight = setSpText(size) * 1.3
+    // 1.4em 固定行高（PingFang 自然行高）：1.3em 下换行行距被压、叠字
+    const lineHeight = getFixedLineHeight(size)
     // 有逐字时间轴的行始终用卡拉OK渲染器（非激活时静态显示未播放颜色）：
     // 嵌套 Text 与纯文本的换行断点不同，若激活时才切换渲染器，行高会在切行瞬间突变，
     // 造成抖动且实测高度与累计偏移基准不一致、高亮行偏离中心。
@@ -166,7 +167,7 @@ const LrcLine = memo(
                 style={{
                   ...styles.lineTranslationText,
                   textAlign,
-                  lineHeight: lineHeight * 0.8,
+                  lineHeight: getFixedLineHeight(size * 0.8),
                   ...(isSmallWindow && { paddingTop: 2 }),
                 }}
                 textBreakStrategy="simple"
@@ -605,16 +606,14 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
   // onLayout 实测 —— 只在“已挂载列表”上换 data 时 FlatList 只渲染当前窗口，
   // 首播位置之前/之后的大量行永远不被渲染、行高只能估算，累计偏移因此持续偏差
   // （高亮行越走越偏的直接原因之一）。
-  const [lyricKey, setLyricKey] = useState(0)
-  // 首次挂载不必换 key（首挂本身就会按 initialNumToRender 渲染整首），只在后续内容变化时换。
-  const isFirstLyricKeyRef = useRef(true)
-  useEffect(() => {
-    if (isFirstLyricKeyRef.current) {
-      isFirstLyricKeyRef.current = false
-      return
-    }
-    setLyricKey(key => key + 1)
-  }, [lyricLines])
+  // 同步换 key：渲染期按 lyricLines 引用派生，内容一变当帧就重挂。
+  // 此前 useEffect 里 setLyricKey 会先渲染一帧「新数据+旧列表」，
+  // VirtualizedList 按 index 复用旧 cell 高度，新行塞进旧行高叠字。
+  const lyricKeyRef = useRef<{ lines: typeof lyricLines, key: number }>({ lines: lyricLines, key: 0 })
+  if (lyricKeyRef.current.lines !== lyricLines) {
+    lyricKeyRef.current = { lines: lyricLines, key: lyricKeyRef.current.key + 1 }
+  }
+  const lyricKey = lyricKeyRef.current.key
 
   // 仅歌词内容真正变化（切歌 / 异步歌词到达）时才重置行高缓存并重新挂载列表。
   // ⚠️ 依赖项里【绝不能】放 line / active：

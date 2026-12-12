@@ -1,9 +1,7 @@
 import { getMusicUrlInfo } from '@/core/music'
 import { getNextPlayMusicInfo, resetRandomNextMusicInfo } from '@/core/player/player'
-import { checkUrl } from '@/utils/request'
 import playerState from '@/store/player/state'
 import settingState from '@/store/setting/state'
-import { isCached } from '@/plugins/player/utils'
 import { prefetchNativeFlacPlayback } from '@/plugins/player/nativeFlac'
 
 
@@ -23,13 +21,9 @@ const resetPreloadInfo = () => {
   preloadMusicInfo.isLoading = false
 }
 const warmPreloadUrl = async(musicInfo: LX.Player.PlayMusic, url: string, quality?: LX.Quality | null) => {
-  if (await prefetchNativeFlacPlayback(musicInfo, url, quality)) return
-
-  const [cached, available] = await Promise.all([
-    isCached(url),
-    checkUrl(url).then(() => true).catch(() => false),
-  ])
-  if (!cached && !available) throw new Error('preload unavailable')
+  // AE 路径预载只取 URL 进缓存即可：此前 isCached+HEAD 预热对 AE
+  // 起播毫无作用，HEAD 失败还会触发重新取链白烧插件额度/撞 429。
+  await prefetchNativeFlacPlayback(musicInfo, url, quality)
 }
 const preloadNextMusicUrl = async(curTime: number) => {
   if (preloadMusicInfo.isLoading || curTime - preloadMusicInfo.preProgress < 2) return
@@ -49,9 +43,11 @@ const preloadNextMusicUrl = async(curTime: number) => {
     return
   }
 
-  preloadMusicInfo.info = info
   const urlInfo = await getMusicUrlInfo({ musicInfo: info.musicInfo, silent: true }).catch(() => null)
   if (urlInfo?.url) {
+    // 取链成功才置 info：失败时不置位，本首内后续进度 tick 还能重试
+    // （此前失败也置位，预载整首作废）。
+    preloadMusicInfo.info = info
     console.log('preload url', urlInfo.url)
     try {
       if (requestId !== preloadMusicInfo.requestId) return
