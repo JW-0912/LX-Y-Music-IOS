@@ -56,13 +56,7 @@ const MiniLyric = ({ onPress, style }: { onPress?: () => void, style?: any }) =>
     }
   }, [activeLine, lyricLines])
 
-  // 整首歌只要有任一行带翻译，就常驻翻译行（当前行没翻译时用空占位）：
-  // 否则翻译行时有时无，信息块高度逐行跳一整行（约 31pt），歌名/封面跟着跳。
-  // 整首无翻译的歌不占位，外观与原来一致。
-  const hasAnyTranslation = useMemo(
-    () => lyricLines.some(line => line.extendedLyrics.length > 0 && !!line.extendedLyrics[0]),
-    [lyricLines],
-  )
+  // 翻译行恒占位：切歌歌词分批到达，时有时无会让信息块抖一下。
 
   const activeColor = theme.isDark ? theme['c-font'] : theme['c-primary']
   const inactiveColor = theme['c-font-label']
@@ -111,7 +105,7 @@ const MiniLyric = ({ onPress, style }: { onPress?: () => void, style?: any }) =>
           >
             {currentLine}
           </Text>
-          {(translationLine || hasAnyTranslation) && (
+          {true && (
             <Text
               size={font.translation}
               color={activeColor}
@@ -144,7 +138,7 @@ const MiniLyric = ({ onPress, style }: { onPress?: () => void, style?: any }) =>
           <Text size={font.current} color={theme['c-font-label']} style={contentStyle} numberOfLines={1}>
             ...
           </Text>
-          {hasAnyTranslation && (
+          {true && (
             <Text size={font.translation} color={inactiveColor} style={translationStyle} numberOfLines={1}>
               {BLANK}
             </Text>

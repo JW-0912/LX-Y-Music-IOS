@@ -832,6 +832,16 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
     return <LrcLine line={item} lineNum={index} activeLine={line} onLayout={handleLineLayout} onPress={handleLinePress} isSmallWindow={isSmallWindow} wordsByIndex={wordsByIndex} />
   }, [line, handleLineLayout, handleLinePress, isSmallWindow, wordsByIndex])
   const getkey = KEY_EXTRACTOR
+  // 确定行高布局：seek 跳到未渲染区时 VirtualizedList 按实测行高排 cell，
+  // 不再用平均估高排一帧、onLayout 后再纠正——那一帧就是叠字/抽动。
+  const getItemLayout = useCallback<NonNullable<FlatListType['getItemLayout']>>((_data, index) => {
+    const layout = lyricScrollLayoutRef.current
+    return {
+      length: layout.getLineHeight(index),
+      offset: (pageHeight > 0 ? pageHeight * 0.5 : 0) + layout.getCumulativeOffset(index),
+      index,
+    }
+  }, [pageHeight])
   const extraData = useMemo(() => [line, wordsByIndex], [line, wordsByIndex])
 
   const handlePageLayout = useCallback(({ nativeEvent }: LayoutChangeEvent) => {
@@ -899,6 +909,7 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
         // 在滚动时造成的歌词行定位错乱 / 空白缺失（即用户反馈的“滑动时歌词不全载”）。
         // 滚动目标偏移由 LyricScrollLayout 的缓存累计行高计算（O(1)）。
         extraData={extraData}
+        getItemLayout={getItemLayout}
         // 禁用 removeClippedSubviews：iOS FlatList 在动态行高下回收屏幕外行后，
         // 配合 getItemLayout 估算高度常导致歌词行重绘失败 / 出现空白缺失。
         removeClippedSubviews={false}

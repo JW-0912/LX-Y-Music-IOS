@@ -293,7 +293,7 @@ const MEASURED = {
     out.push({ name: 'SongInfo 歌名块已上移（marginBottom 30）且小屏仍有独立 override', ok: /marginBottom: 30,/.test(src.song) && /isSmallWindow && \{ marginTop: 8, marginBottom: 4 \}/.test(src.song) })
     // 2026-12-13 封面/信息上下跳修复：每行定死 lineHeight + 封面与实测高度解耦
     out.push({ name: '迷你歌词四行样式都定死 lineHeight（prev/当前/下一行/翻译）', ok: [prev, cur, sub, trans].every(l => /lineHeight:/.test(l)) })
-    out.push({ name: '整首有翻译时翻译行常驻占位（当前行无翻译不塌高）', ok: /\(translationLine \|\| hasAnyTranslation\)/.test(src.mini) && /translationLine \?\? BLANK/.test(src.mini) })
+    out.push({ name: '翻译行恒占位（切歌不塌高）', ok: /translationLine \?\? BLANK/.test(src.mini) && !/hasAnyTranslation/.test(src.mini) })
     out.push({ name: 'SongInfo 歌名30/歌手18/专辑14 定死 lineHeight', ok: /lineHeight: getFixedLineHeight\(30\)/.test(src.song) && (src.song.match(/lineHeight: getFixedLineHeight\(18\)/g) || []).length >= 2 && /lineHeight: getFixedLineHeight\(14\)/.test(src.song) })
     out.push({ name: '固定行高 = setSpText × 1.4（PingFang 自然行高，中文外观不变）', ok: /return setSpText\(size\) \* 1\.4/.test(src.pixel) })
     out.push({ name: '徽标色块定高（固定行高 + padding 4）且文字定死 lineHeight', ok: /height: lineHeight \+ 4/.test(src.badge) && /style=\{\{ lineHeight \}\}/.test(src.badge) })
@@ -313,7 +313,7 @@ const MEASURED = {
     { label: '⑥ prev 行丢掉 lineHeight（行高又随歌词内容浮动）', file: 'mini', from: 'const prevStyle = useMemo<StyleProp<TextStyle>>(() => ({ textAlign, lineHeight: neighborLineHeight }), [textAlign, neighborLineHeight])', to: 'const prevStyle = useMemo<StyleProp<TextStyle>>(() => ({ textAlign }), [textAlign])' },
     { label: '⑦ 封面上限改回扣实测 infoHeight（封面又跟着跳）', file: 'vertical', from: 'const freeSpace = picPageHeight - containerPaddingH - paddingBottom - reservedInfoHeight', to: 'const freeSpace = picPageHeight - containerPaddingH - paddingBottom - infoHeight' },
     { label: '⑧ 歌名 lineHeight 改成写死数值（与字号缩放脱钩）', file: 'song', from: 'lineHeight: getFixedLineHeight(30)', to: 'lineHeight: 36' },
-    { label: '⑨ 翻译行改回只在当前行有翻译时渲染（整行塌高跳动）', file: 'mini', from: '(translationLine || hasAnyTranslation)', to: 'translationLine' },
+    { label: '⑨ 翻译行改回只在当前行有翻译时渲染（整行塌高跳动）', file: 'mini', from: 'translationLine ?? BLANK', to: 'translationLine' },
     { label: '⑩ 固定行高倍率改回 1.19（中文行被压矮/裁切）', file: 'pixel', from: 'return setSpText(size) * 1.4', to: 'return setSpText(size) * 1.19' },
   ]
   for (const t of tampers) {

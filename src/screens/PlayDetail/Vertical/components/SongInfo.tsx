@@ -134,13 +134,12 @@ export default memo(({ componentId }: { componentId: string }) => {
         )}
       </View>
 
-      {albumName ? (
-        <TouchableOpacity onPress={handleAlbumPress} disabled={musicInfo?.source !== 'wy' && musicInfo?.source !== 'tx' && musicInfo?.source !== 'kg'}>
-          <Text numberOfLines={1} size={14} color={(theme as unknown as Record<string, string>)['c-font-secondary']} style={{ lineHeight: getFixedLineHeight(14) }}>
-            {`《${albumName}》`}
-          </Text>
-        </TouchableOpacity>
-      ) : null}
+      {/* 专辑行恒占位：切歌新专辑分批到达，时有时无会让信息块抖一下 */}
+      <TouchableOpacity onPress={handleAlbumPress} disabled={!albumName || (musicInfo?.source !== 'wy' && musicInfo?.source !== 'tx' && musicInfo?.source !== 'kg')}>
+        <Text numberOfLines={1} size={14} color={(theme as unknown as Record<string, string>)['c-font-secondary']} style={{ lineHeight: getFixedLineHeight(14) }}>
+          {albumName ? `《${albumName}》` : '\u00A0'}
+        </Text>
+      </TouchableOpacity>
 
       <SourceQualityBadge />
     </View>

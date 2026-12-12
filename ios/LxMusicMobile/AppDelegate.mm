@@ -986,7 +986,7 @@ static void LXSyncRemoteCommandAvailability(void) {
   // 否则耳机/车机按键被系统吞掉（见 LXNowPlayingHasPlaybackSession 注释）。
   BOOL hasSession = LXNowPlayingHasPlaybackSession || LXAetherSessionActive;
 
-  if (!hasInfo && !hasSession) {
+  if (!hasInfo && !hasSession && [MPNowPlayingInfoCenter defaultCenter].nowPlayingInfo == nil) {
     commandCenter.playCommand.enabled = NO;
     commandCenter.pauseCommand.enabled = NO;
     commandCenter.togglePlayPauseCommand.enabled = NO;
@@ -1179,6 +1179,10 @@ static void LXApplyNowPlayingInfo(void) {
     dispatch_async(dispatch_get_main_queue(), ^{ LXApplyNowPlayingInfo(); });
     return;
   }
+  // AE ownsAudioNowPlaying 时卡片唯一写者是 AE 会话。AppDelegate 再写
+  // center（尤其缓存空时写 nil / 写 playbackState）会把 AE 的卡片打空、
+  // 按钮变灰（#59 真机：控制中心空卡）。此时只保命令启用，不碰中心。
+  if (LXAetherSessionActive) { LXSyncRemoteCommandAvailability(); return; }
   @synchronized (LXLyricLock()) {
     MPNowPlayingInfoCenter *center = [MPNowPlayingInfoCenter defaultCenter];
     LXNowPlayingLastPublishAtMs = CACurrentMediaTime() * 1000.0;
@@ -1279,6 +1283,7 @@ static void LXApplyNowPlayingArtwork(UIImage *image, NSUInteger requestId) {
       dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         // 还没翻转就换代：本次翻转作废，直接交给新任务（此时卡片仍是真实态，安全）
         if (requestId != LXNowPlayingArtworkRequestId) return;
+        if (LXAetherSessionActive) return;
         LXNowPlayingArtworkRepaintFlipUntilMs = CACurrentMediaTime() * 1000.0 + LXNowPlayingArtworkRepaintFlipMs;
         center.playbackState = opposite;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -2433,6 +2438,7 @@ static void LXPerformNowPlayingCardRepaintFlip(void) {
   }
   // 部署目标 iOS 14.0，MPNowPlayingInfoCenter.playbackState 恒可用，无需 @available 守卫
   // 与歌词时钟（专用串行队列）共享同一把锁读缓存：时钟线程可能在写
+  if (LXAetherSessionActive) return; // AE 写者期间不翻 playbackState
   BOOL hasInfo = NO;
   @synchronized (LXLyricLock()) {
     hasInfo = LXNowPlayingInfoCache.count > 0;

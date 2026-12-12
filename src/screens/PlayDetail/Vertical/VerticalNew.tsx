@@ -14,8 +14,6 @@ import { useSettingValue } from '@/store/setting/hook'
 import PlayerPlaylist, { type PlayerPlaylistType } from '@/components/player/PlayerPlaylist.tsx'
 import { registerPager } from '@/utils/pagerScrollControl'
 import { scaleSizeW, getFixedLineHeight } from '@/utils/pixelRatio'
-import { useLrcSet } from '@/plugins/lyric'
-import { usePlayMusicInfo } from '@/store/player/hook'
 import { useWindowSize } from '@/utils/hooks'
 import { COMPONENT_IDS } from '@/config/constant'
 
@@ -134,8 +132,6 @@ const VerticalNew = memo(({ componentId }: { componentId: string }) => {
   // 跟着在两个尺寸间跳（2026-12-13 量测约 3pt）。预留高度是确定值，
   // 同一首歌内封面尺寸恒定；信息块各行也已定死 lineHeight，不再浮动。
   const [picPageHeight, setPicPageHeight] = useState(0)
-  const lyricLines = useLrcSet()
-  const playMusicInfo = usePlayMusicInfo()
   // 歌曲信息块（歌名/歌手/专辑 + 迷你歌词）整体上移。
   // picPageContainerNew 用 justifyContent:'space-between'（封面贴顶、信息块贴底），
   // 容器高度里扣掉 paddingBottom 后，剩余的多余空间全部落到「封面 ↔ 信息块」的中缝上，
@@ -166,30 +162,27 @@ const VerticalNew = memo(({ componentId }: { componentId: string }) => {
   // 专辑行/翻译行只在整首歌有专辑/有翻译时计入——两者都是整首恒定的，
   // 不会随播放进度或歌词换行变化。
   const reservedInfoHeight = useMemo(() => {
-    const musicInfo = playMusicInfo.musicInfo
-      ? ('progress' in playMusicInfo.musicInfo ? playMusicInfo.musicInfo.metadata.musicInfo : playMusicInfo.musicInfo)
-      : null
-    const hasAlbum = !!(musicInfo?.meta?.albumName || musicInfo?.albumName)
-    const hasTranslation = lyricLines.some(line => line.extendedLyrics.length > 0 && !!line.extendedLyrics[0])
+    // 专辑行/翻译行恒预留（无专辑/无翻译也占位，见 SongInfo/MiniLyric）：
+    // 切歌时新歌信息与歌词分批到达，按有无计入会让封面上限连跳两下抖动。
     // SongInfo：marginTop/marginBottom（小屏 override 8/4）+ 歌名 30 + 行距 10
     // + 歌手 18 + 行距 10 + 专辑 14（有才计）+ 徽标行 marginTop 10 + 徽标高
     // （固定行高 + 上下 padding 各 2）。行高统一 getFixedLineHeight(字号)。
     const songInfoHeight = (isSmallWindow ? 8 + 4 : 20 + 30) +
       getFixedLineHeight(30) + 10 +
       getFixedLineHeight(18) + 10 +
-      (hasAlbum ? getFixedLineHeight(14) : 0) +
+      getFixedLineHeight(14) +
       10 + getFixedLineHeight(9) + 4
     // MiniLyric：marginTop 8 + paddingVertical 4×2 + 各行固定行高 + 行距
     // （正常 12 / 小屏 6，挂在间隙下边那一行）。正常三行 16/20/16，
     // 小屏只显示当前行 17；翻译行 15（小屏 14）整首有翻译才计入。
     const miniLyricHeight = 8 + 4 * 2 + (isSmallWindow
-      ? getFixedLineHeight(17) + (hasTranslation ? 6 + getFixedLineHeight(14) : 0)
+      ? getFixedLineHeight(17) + 6 + getFixedLineHeight(14)
       : getFixedLineHeight(16) + 12 + getFixedLineHeight(20) +
-        (hasTranslation ? 12 + getFixedLineHeight(15) : 0) +
+        12 + getFixedLineHeight(15) +
         12 + getFixedLineHeight(16))
     // infoContainer 的 marginTop = containerPaddingH
     return containerPaddingH + songInfoHeight + miniLyricHeight
-  }, [playMusicInfo, lyricLines, isSmallWindow, containerPaddingH])
+  }, [isSmallWindow, containerPaddingH])
   const maxCoverHeight = useMemo(() => {
     if (picPageHeight <= 0) return 0
     const paddingBottom = isSmallWindow ? 0 : PAGE_BOTTOM_PADDING

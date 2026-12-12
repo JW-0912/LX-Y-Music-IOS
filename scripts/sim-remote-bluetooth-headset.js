@@ -70,7 +70,7 @@ const structuralReasons = (files) => {
   }
 
   // ② 无信息分支：仍必须全关 + 结束接收遥控事件（没有歌时不得抢媒体键）
-  const noInfoIndex = avail.indexOf('if (!hasInfo && !hasSession)')
+  const noInfoIndex = avail.indexOf('if (!hasInfo && !hasSession && [MPNowPlayingInfoCenter defaultCenter].nowPlayingInfo == nil)')
   const noInfoPart = noInfoIndex >= 0 ? avail.slice(noInfoIndex, avail.indexOf('return;')) : ''
   if (!noInfoPart) {
     reasons.push('找不到 !hasInfo 分支（没歌时必须交出遥控命令）')
@@ -89,7 +89,7 @@ const structuralReasons = (files) => {
   if (!/static BOOL LXNowPlayingHasPlaybackSession = NO;/.test(mm)) {
     reasons.push('缺少「有播放会话」标志（换歌清缓存期间会全关遥控命令、吞掉耳机按键）')
   }
-  if (!/if \(!hasInfo && !hasSession\) \{/.test(avail)) {
+  if (!/if \(!hasInfo && !hasSession/.test(avail)) {
     reasons.push('可用性判定没有把「有播放会话」算进去（换歌窗口仍会全关命令）')
   }
   if (!/if \(title != nil\) LXNowPlayingHasPlaybackSession = YES;/.test(mm)) {
@@ -333,7 +333,7 @@ const main = async() => {
     const tampered = {
       ...REAL,
       appDelegate: REAL.appDelegate.replace(
-        'if (!hasInfo && !hasSession) {',
+        'if (!hasInfo && !hasSession && [MPNowPlayingInfoCenter defaultCenter].nowPlayingInfo == nil) {',
         'if (!hasInfo) {',
       ),
     }
