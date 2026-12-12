@@ -36,6 +36,39 @@ NEW = """        var nals: [[UInt8]] = [[35 << 1, 1, 0x50], sei]
         return packet"""
 
 
+OLD2 = """        func median(_ key: KeyPath<FrameUpscaler.StageTimes, Double>) -> Double {
+            let sorted = steps.map { $0[keyPath: key] }.sorted()
+            return sorted.isEmpty ? 0 : sorted[sorted.count / 2] * 1000
+        }
+        var note = Self.describe(stage.plan)
+        if stage.plan.mlScale != nil {
+            note += String(format: "; ML median %.0f us; edge median %.0f us", median(\\.ml), median(\\.edge))
+        }
+        note += String(format: "; GPU median %.0f us", median(\\.metalGPU))"""
+
+NEW2 = """        var mlValues: [Double] = []
+        var edgeValues: [Double] = []
+        var gpuValues: [Double] = []
+        for step in steps {
+            mlValues.append(step.ml)
+            edgeValues.append(step.edge)
+            gpuValues.append(step.metalGPU)
+        }
+        mlValues.sort()
+        edgeValues.sort()
+        gpuValues.sort()
+        let mlMedian: Double = mlValues.isEmpty ? 0 : mlValues[mlValues.count / 2] * 1000
+        let edgeMedian: Double = edgeValues.isEmpty ? 0 : edgeValues[edgeValues.count / 2] * 1000
+        let gpuMedian: Double = gpuValues.isEmpty ? 0 : gpuValues[gpuValues.count / 2] * 1000
+        var note = Self.describe(stage.plan)
+        if stage.plan.mlScale != nil {
+            note += String(format: "; ML median %.0f us; edge median %.0f us", mlMedian, edgeMedian)
+        }
+        note += String(format: "; GPU median %.0f us", gpuMedian)"""
+
+PATCHES = [(OLD, NEW), (OLD2, NEW2)]
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print("usage: patch-aetherengine-xcode26.py <PerFrameBenchmark.swift>", file=sys.stderr)
@@ -43,15 +76,16 @@ def main() -> int:
     path = sys.argv[1]
     with open(path, encoding="utf-8") as fh:
         src = fh.read()
-    if NEW in src:
-        print(f"already patched: {path}")
-        return 0
-    if OLD not in src:
-        print(f"ERROR: upstream snippet not found in {path}; AE changed, re-check patch", file=sys.stderr)
-        return 1
+    for old, new in PATCHES:
+        if new in src:
+            continue
+        if old not in src:
+            print(f"ERROR: upstream snippet not found in {path}; AE changed, re-check patch", file=sys.stderr)
+            return 1
+        src = src.replace(old, new, 1)
     import os,stat; os.chmod(path, os.stat(path).st_mode|stat.S_IWRITE)
     with open(path, "w", encoding="utf-8") as fh:
-        fh.write(src.replace(OLD, NEW, 1))
+        fh.write(src)
     print(f"patched: {path}")
     return 0
 
