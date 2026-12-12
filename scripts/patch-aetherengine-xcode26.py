@@ -49,6 +49,7 @@ def main() -> int:
     if OLD not in src:
         print(f"ERROR: upstream snippet not found in {path}; AE changed, re-check patch", file=sys.stderr)
         return 1
+    import os,stat; os.chmod(path, os.stat(path).st_mode|stat.S_IWRITE)
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(src.replace(OLD, NEW, 1))
     print(f"patched: {path}")
