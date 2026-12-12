@@ -13,10 +13,16 @@ jobs:
       - run: npm run typecheck
       - run: cd ios && pod install --repo-update
       - run:
+          name: Patch AetherEngine for Xcode 26 type-check timeout
+          command: |
+            mkdir -p build
+            xcodebuild -resolvePackageDependencies -workspace ios/LxMusicMobile.xcworkspace -scheme LxMusicMobile -derivedDataPath build/DerivedData -clonedSourcePackagesDirPath build/SourcePackages
+            python3 scripts/patch-aetherengine-xcode26.py build/SourcePackages/checkouts/AetherEngine/Sources/AetherEngine/Diagnostics/PerFrameBenchmark.swift
+      - run:
           name: Build IPA
           command: |
             mkdir -p build
-            xcodebuild -workspace ios/LxMusicMobile.xcworkspace -scheme LxMusicMobile -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build/DerivedData CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO clean build
+            xcodebuild -workspace ios/LxMusicMobile.xcworkspace -scheme LxMusicMobile -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build/DerivedData -clonedSourcePackagesDirPath build/SourcePackages CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO clean build
             APP_PATH=$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' -print -quit)
             mkdir -p build/Payload && cp -R "$APP_PATH" build/Payload/
             cd build && zip -qry LX-Y.ipa Payload
