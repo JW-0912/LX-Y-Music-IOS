@@ -65,6 +65,11 @@ const defaultUserAgent = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)
 let currentTrackId = ''
 let currentState: AetherPlayerState = 'idle'
 let currentPlaybackContext: AetherPlaybackContext | null = null
+// 暂停位置意图：暂停退后台久了 AE 会话可能被系统回收，resume 只 play()
+// 会从 0 重新起播（用户报「过会儿进去点播放从头开始」）。暂停时记位置，
+// 恢复时若会话已死/位置归零，按暂停位置重载。
+let pausedPosition = 0
+let pausedTrackId = ''
 
 // —— 整首后台下载 + 本地切源 ——
 // 为什么：AE 的 audioOnly 裸音频路径没有整首预缓冲开关（#55 的
@@ -247,6 +252,8 @@ export const startAetherPlayback = async(musicInfo: LX.Player.PlayMusic, url: st
   // NowPlaying 会话（灵动岛缩回再弹出），新 load() 本就替换旧会话。
   // 已下完的正式缓存文件保留复用（见 invalidateCacheDownload）。
   invalidateCacheDownload()
+  pausedPosition = 0
+  pausedTrackId = ''
   const nextTrackId = `aether://${getMusicInfo(musicInfo).id}`
   const playbackContext: AetherPlaybackContext = {
     musicInfo,
@@ -331,14 +338,39 @@ export const startAetherPlayback = async(musicInfo: LX.Player.PlayMusic, url: st
 
 export const pauseAetherPlayback = async() => {
   if (!currentTrackId) return
+  const position = await getAetherPosition().catch(() => 0)
+  if (position > 0) {
+    pausedPosition = position
+    pausedTrackId = currentTrackId
+  }
   await pauseAether().catch(() => {})
   currentState = 'paused'
 }
 
 export const resumeAetherPlayback = async() => {
   if (!currentTrackId) return
+  const trackId = currentTrackId
+  const context = currentPlaybackContext
+  const intent = pausedTrackId == trackId ? pausedPosition : 0
+  if (intent > 2 && context) {
+    const [state, position] = await Promise.all([
+      getAetherState().catch(() => currentState),
+      getAetherPosition().catch(() => 0),
+    ])
+    if (currentTrackId != trackId) return
+    // 会话过期（idle/stopped）或位置已归零：按暂停位置重载起播，
+    // 不能只 play() 从头开始。ended 同理（终态 play 救不回）。
+    if (state == 'idle' || state == 'stopped' || position < 1) {
+      pausedPosition = 0
+      pausedTrackId = ''
+      await startAetherPlayback(context.musicInfo, context.url, intent, true, context.quality)
+      return
+    }
+  }
   await resumeAether()
   currentState = 'playing'
+  pausedPosition = 0
+  pausedTrackId = ''
 }
 
 export const stopAetherPlayback = async(reset = false) => {
