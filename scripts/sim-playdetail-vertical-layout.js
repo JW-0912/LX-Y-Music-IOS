@@ -338,9 +338,9 @@ console.log('='.repeat(78))
   const fixedLH = (size) => setSp(size) * 1.4 // getFixedLineHeight
   const naturalLH = (size, cjk) => setSp(size) * (cjk ? 1.4 : 1.19) // PingFang / SF
   // 信息块预留高度（与 VerticalNew.reservedInfoHeight 同公式）：有专辑、无翻译
-  const reserved = (lh) => 9 // containerPaddingH = scaleSizeW(10)
-    + (20 + 30) + lh(30) + 10 + lh(18) + 10 + lh(14) + 10 + lh(9) + 4 // SongInfo
-    + 8 + 4 * 2 + lh(16) + 12 + lh(20) + 12 + lh(16) // MiniLyric 三行
+  const reserved = (lh) => 9 + // containerPaddingH = scaleSizeW(10)
+    (20 + 30) + lh(30) + 10 + lh(18) + 10 + lh(14) + 10 + lh(9) + 4 + // SongInfo
+    8 + 4 * 2 + lh(16) + 12 + lh(20) + 12 + lh(16) // MiniLyric 三行
   const coverCap = (infoH) => {
     const free = PAGER_H_FROM_SHOT - 9 - 12 - infoH
     return free - Math.min(32, Math.max(8, free * 0.08))
