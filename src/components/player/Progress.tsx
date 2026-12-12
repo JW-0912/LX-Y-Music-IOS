@@ -2,7 +2,7 @@ import { memo, useCallback, useMemo, useState } from 'react'
 import { Animated, View, type LayoutChangeEvent } from 'react-native'
 
 import { ProgressTouchArea, useProgressDrag, useSmoothProgressAnim } from './progressCore'
-import { clamp01, createStyle } from '@/utils/tools'
+import { createStyle } from '@/utils/tools'
 import { useTheme } from '@/store/theme/hook'
 
 // iPad（横 / 竖屏播放页）：进度条是浮在「状态 + 时间」信息行下沿的一条细线。
@@ -25,30 +25,13 @@ const DefaultBar = memo(({ color }: { color: string }) => {
   )
 })
 
-const BufferedBar = memo(({ progress, color }: { progress: number, color: string }) => {
-  return (
-    <View
-      style={{
-        ...styles.progressBar,
-        backgroundColor: color,
-        position: 'absolute',
-        width: `${clamp01(progress) * 100}%`,
-        left: 0,
-        top: 0,
-      }}
-    />
-  )
-})
-
 const Progress = ({
   progress,
   duration,
-  buffered,
   paddingTop,
 }: {
   progress: number
   duration: number
-  buffered: number
   paddingTop?: number
 }) => {
   const theme = useTheme()
@@ -91,7 +74,6 @@ const Progress = ({
     <View style={{ ...styles.progress, paddingTop }}>
       <View style={styles.progressInner} onLayout={handleInnerLayout}>
         <DefaultBar color={theme['c-primary-light-300-alpha-800']} />
-        <BufferedBar progress={buffered} color={theme['c-primary-light-400-alpha-700']} />
         {draging ? (
           <>
             {/* 底层：音频当前真实位置（半透明参照线）——拖动时仍能看出「正在播放到哪里」 */}

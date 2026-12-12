@@ -2,7 +2,7 @@ import { memo, useCallback, useMemo, useState } from 'react'
 import { Animated, View, type LayoutChangeEvent } from 'react-native'
 
 import { ProgressTouchArea, useProgressDrag, useSmoothProgressAnim } from './progressCore'
-import { clamp01, createStyle } from '@/utils/tools'
+import { createStyle } from '@/utils/tools'
 import { useTheme } from '@/store/theme/hook'
 
 const progressContentPadding = 6
@@ -24,29 +24,12 @@ const DefaultBar = memo(({ color }: { color: string }) => {
   )
 })
 
-const BufferedBar = memo(({ progress, color }: { progress: number, color: string }) => {
-  return (
-    <View
-      style={{
-        ...styles.progressBar,
-        backgroundColor: color,
-        position: 'absolute',
-        width: `${clamp01(progress) * 100}%`,
-        left: 0,
-        top: 0,
-      }}
-    />
-  )
-})
-
 const Progress = ({
   progress,
   duration,
-  buffered,
 }: {
   progress: number
   duration: number
-  buffered: number
 }) => {
   const theme = useTheme()
   const {
@@ -87,7 +70,6 @@ const Progress = ({
     <View style={styles.progress}>
       <View style={styles.progressInner} onLayout={handleInnerLayout}>
         <DefaultBar color={theme['c-primary-light-300-alpha-800']} />
-        <BufferedBar progress={buffered} color={theme['c-primary-light-400-alpha-700']} />
         {draging ? (
           <>
             {/* 参考项目：拖动时同时显示当前真实进度（底层浅色参照）和手指拖动进度（顶层高亮）。

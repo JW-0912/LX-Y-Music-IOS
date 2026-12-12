@@ -1,8 +1,7 @@
 import { memo, useMemo, useEffect, useRef, useCallback, useState } from 'react'
 import {
   View,
-  FlatList,
-  type FlatListProps,
+  ScrollView,
   type LayoutChangeEvent,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
@@ -31,11 +30,6 @@ import { useAppActive, usePlayDetailCovered } from '@/store/common/hook'
 // import { log } from '@/utils/log'
 // import { toast } from '@/utils/tools'
 
-type FlatListType = FlatListProps<Line>
-
-// 模块级稳定引用：FlatList 的 keyExtractor 若每次渲染新建，VirtualizedList 会判定
-// props 变化而多做一轮工作。与横屏歌词保持同一写法。
-const KEY_EXTRACTOR: FlatListType['keyExtractor'] = (_item, index) => `${index}`
 
 // const useLock = () => {
 //   const showCommentRef = useRef(false)
@@ -221,7 +215,9 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
   // pageHeight（初始估算 winHeight-180），此时真实高度（onLayout）可能尚未到来，
   // 导致切到歌词页时高亮行偶发不居中。改为读 ref，确保延迟定位始终用真实高度。
   const pageHeightRef = useRef(pageHeight)
-  const flatListRef = useRef<FlatList>(null)
+  const flatListRef = useRef<ScrollView>(null)
+  // seek 代次：快速连点进度条时，旧的异步定位（getPosition/rAF）不得再把歌词拽回旧位置。
+  const seekGenRef = useRef(0)
   // active 页面首次挂载时即可自动定位；只有用户手动拖动歌词时才暂时暂停。
   const isPauseScrollRef = useRef(false)
   const scrollTimoutRef = useRef<NodeJS.Timeout | null>(null)
@@ -384,7 +380,7 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
     if (force) {
       // force=true（切回歌词页 / 切歌 / 初次加载 / 拖动 / 点击）时立即定位，不用动画，避免高亮行“姗姗来迟”。
       try {
-        flatListRef.current.scrollToOffset({ offset: targetOffset, animated: false })
+        flatListRef.current.scrollTo({ y: targetOffset, animated: false })
       } catch { }
       // force 瞬时定位后把平滑跟随值直接对齐目标：连续滚动循环从同一基准出发，
       // 不会把列表拽回旧位置。
@@ -471,6 +467,13 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
     // 外部回正请求：其目标与本循环每帧现算的居中偏移同源同值，行高重测后现算
     // 目标自动更新、弹簧逐帧追赶，回正已天然包含，消费后丢弃即可。
     if (pendingGlideToRef.current != null) pendingGlideToRef.current = null
+    // 远距离跳变（快速 seek / 切歌）直接落位：弹簧滑过中间几十行会把旧行
+    // 一闪而过地刷过屏幕，就是快速点进度条时的歌词闪/叠影。正常切行距离
+    // 约一行高（~54pt），阈值取 3 行高不影响正常弹簧滚动。
+    if (Math.abs(continuousOffset - smoothOffsetRef.current) > 162) {
+      smoothOffsetRef.current = continuousOffset
+      springVelRef.current = 0
+    }
     const dt = lastFrameTsRef.current > 0 ? Math.min(Math.max((ts - lastFrameTsRef.current) / 1000, 0.001), 0.05) : 0.016
     lastFrameTsRef.current = ts
     // 弹簧积分（半隐式欧拉，子步 ≤ 4ms 保稳定）：目标 = 当前行居中偏移。
@@ -492,7 +495,7 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
     }
     if (Math.abs(smoothOffsetRef.current - lastWrittenOffsetRef.current) < 0.1) return
     try {
-      flatListRef.current.scrollToOffset({ offset: PixelRatio.roundToNearestPixel(smoothOffsetRef.current), animated: false })
+      flatListRef.current.scrollTo({ y: PixelRatio.roundToNearestPixel(smoothOffsetRef.current), animated: false })
       lastWrittenOffsetRef.current = smoothOffsetRef.current
     } catch { }
   }
@@ -573,7 +576,7 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
         }, 500)
       }
     }
-    const handleSetProgress = () => { setForceScroll(true) }
+    const handleSetProgress = () => { seekGenRef.current++; setForceScroll(true) }
     const handlePlay = () => { setForceScroll(true) }
     global.app_event.on('progressDragState', handleDragState)
     global.app_event.on('setProgress', handleSetProgress)
@@ -632,7 +635,7 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
     pendingInitialScrollRef.current = true
     isPauseScrollRef.current = true
     if (!flatListRef.current) return
-    flatListRef.current.scrollToOffset({ offset: 0, animated: false })
+    flatListRef.current.scrollTo({ y: 0, animated: false })
     scrollYRef.current = 0
     // 平滑跟随基准同步归零，避免切歌后循环把列表从旧位置拽回顶部。
     smoothOffsetRef.current = 0
@@ -732,6 +735,7 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
   // 避免“长暂停后再播放 / 重开后”高亮行姗姗来迟、与音频不同步。
   useEffect(() => {
     if (!active) return
+    const gen = seekGenRef.current
 
     // 先用同步的播放进度做一次立即重锚（播放中重启 ticker 从该位置推进），
     // 再按歌词引擎当前行定位；不等待原生 getPosition Promise，保证切页首个
@@ -750,11 +754,14 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
     setForceScroll(true)
     handleScrollToActive(immediateLine, true)
     requestAnimationFrame(() => {
+      if (gen !== seekGenRef.current) return
       handleScrollToActive(lineRef.current.line, true)
     })
 
     // 再用音频引擎真实位置校正一次，纠正切歌/恢复播放时 store 进度尚未更新的情况。
     void getPosition().then((p) => {
+      // 期间发生过 seek：p 是旧位置，锚回去会让旧行残留闪现，直接丢弃。
+      if (gen !== seekGenRef.current) return
       if (p == null || !playerState.musicInfo.id) return
       try { lrcAnchorToTime(p * 1000, playerState.isPlay) } catch {}
       requestAnimationFrame(() => {
@@ -826,24 +833,6 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
     handleScrollToActive(index, true)
   }, [lyricLines, setForceScroll, handleScrollToActive])
 
-  // useCallback 稳定 renderItem：依赖项均为稳定引用或低频变化值（line 每行切换变化一次），
-  // 配合 LrcLine 的 memo 比较器，行切换时只有新旧激活两行重渲染。
-  const renderItem: FlatListType['renderItem'] = useCallback(({ item, index }: { item: Line, index: number }) => {
-    return <LrcLine line={item} lineNum={index} activeLine={line} onLayout={handleLineLayout} onPress={handleLinePress} isSmallWindow={isSmallWindow} wordsByIndex={wordsByIndex} />
-  }, [line, handleLineLayout, handleLinePress, isSmallWindow, wordsByIndex])
-  const getkey = KEY_EXTRACTOR
-  // 确定行高布局：seek 跳到未渲染区时 VirtualizedList 按实测行高排 cell，
-  // 不再用平均估高排一帧、onLayout 后再纠正——那一帧就是叠字/抽动。
-  const getItemLayout = useCallback<NonNullable<FlatListType['getItemLayout']>>((_data, index) => {
-    const layout = lyricScrollLayoutRef.current
-    return {
-      length: layout.getLineHeight(index),
-      offset: (pageHeight > 0 ? pageHeight * 0.5 : 0) + layout.getCumulativeOffset(index),
-      index,
-    }
-  }, [pageHeight])
-  const extraData = useMemo(() => [line, wordsByIndex], [line, wordsByIndex])
-
   const handlePageLayout = useCallback(({ nativeEvent }: LayoutChangeEvent) => {
     const h = Math.round(nativeEvent.layout.height)
     if (h > 0) {
@@ -867,20 +856,14 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
 
   return (
     <View style={{ flex: 1, width: '100%' }} onLayout={handlePageLayout} collapsable={false}>
-      <FlatList
-        // key 随歌词内容变化：强制重新挂载，使 initialNumToRender（整首行数）生效，
-        // 首屏把每一行都渲染一次并完成实测（详见上方 lyricKey 注释）。
+      {/* 全量渲染 ScrollView，不用 FlatList 虚拟化：歌词仅几十行，虚拟化 cell
+          复用 + getItemLayout 估高与真实行高不一致时，快速 seek 跳到未渲染区
+          会先按估高排一帧、测量后纠正，表现为叠字/闪。全量渲染每行位置由
+          布局系统按真实高度排布，不存在估高与 cell 复用，叠字无从发生。 */}
+      <ScrollView
         key={lyricKey}
-        data={lyricLines}
-        renderItem={renderItem}
-        keyExtractor={getkey}
         onContentSizeChange={handleContentSizeChange}
         style={{ height: pageHeight > 0 ? pageHeight : pagerHeight, width: '100%' }}
-        // 歌词列表从顶部排布，当前行由 scrollToOffset(viewPosition 0.5) 定位到【中央】；
-        // 不再用 justifyContent:'center' 整体垂直居中——那样是把整个列表当成一个块居中，
-        // 歌词少时会整页被顶到中间、上下同时露白（即用户反馈的“被空白遮住 / 下面空白”）。
-        // 这里改为「首尾各补 50% 视高留白」：内容仍从顶部开始排布，只是让第一行/最后一行
-        // 也有足够空间滚到正中，行为与横屏歌词页一致。留白值必须与滚动计算的 paddingV 相等。
         contentContainerStyle={{
           paddingHorizontal: isSmallWindow ? 12 : 20,
           paddingTop: pageHeight > 0 ? pageHeight * 0.5 : 0,
@@ -889,32 +872,16 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
         ref={flatListRef}
         showsVerticalScrollIndicator={false}
         onScroll={handleScroll}
-        // 仅记录偏移，不触发重渲染；16ms 让手动滚动轨迹更平滑，同时记录精度更高。
         scrollEventThrottle={16}
         onScrollBeginDrag={handleScrollBeginDrag}
         onScrollEndDrag={onScrollEndDrag}
-        // 首屏把整首歌的歌词行全部渲染一次（而不是只渲染前 60 行）：
-        // 每行高度只能由 onLayout 实测，未渲染过的行只能用「已测量行平均高度」估算。
-        // 一旦播放中途拖动进度条跳到中后段，FlatList 只会渲染目标附近的窗口，
-        // 开头这批行与窗口之间会留下一段“永远不渲染”的行，它们的行高只能靠估算；
-        // 只要这段里出现两行及以上的长句（真实行高约为单行的 2 倍），累计偏移就会持续偏差，
-        // 表现为高亮行整段偏低/偏高、怎么都回不到正中。全部渲染一次后所有行高均为实测值，
-        // 累计偏移无估算误差，高亮行任何情况下都能精确居中（同时消除“歌词不全载”）。
-        // 行高实测值会被 LyricScrollLayout 长期缓存，之后 FlatList 正常回收行也不影响精度。
-        initialNumToRender={Math.max(lyricLines.length, 60)}
-        windowSize={21}
-        maxToRenderPerBatch={30}
-        updateCellsBatchingPeriod={10}
-        // 不向 FlatList 注册 getItemLayout：改用动态测量，避免“虚拟行 + 变高行 + 估算高度”
-        // 在滚动时造成的歌词行定位错乱 / 空白缺失（即用户反馈的“滑动时歌词不全载”）。
-        // 滚动目标偏移由 LyricScrollLayout 的缓存累计行高计算（O(1)）。
-        extraData={extraData}
-        getItemLayout={getItemLayout}
-        // 禁用 removeClippedSubviews：iOS FlatList 在动态行高下回收屏幕外行后，
-        // 配合 getItemLayout 估算高度常导致歌词行重绘失败 / 出现空白缺失。
         removeClippedSubviews={false}
         {...panResponder.panHandlers}
-      />
+      >
+        {lyricLines.map((item, index) => (
+          <LrcLine key={index} line={item} lineNum={index} activeLine={line} onLayout={handleLineLayout} onPress={handleLinePress} isSmallWindow={isSmallWindow} wordsByIndex={wordsByIndex} />
+        ))}
+      </ScrollView>
     </View>
   )
 }
