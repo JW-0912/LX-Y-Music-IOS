@@ -114,6 +114,7 @@ final class AetherPlayerModule: RCTEventEmitter {
       if let engine = module.engine {
         out["engineState"] = module.mapState(engine.state)
         out["ownsNowPlaying"] = engine.ownsAudioNowPlaying
+        out["ownsSoftwareNowPlaying"] = engine.ownsSoftwareNowPlaying
       }
       out["titleStaged"] = !module.nowPlayingTitle.isEmpty
       out["artworkStaged"] = module.nowPlayingArtwork != nil
@@ -155,6 +156,12 @@ final class AetherPlayerModule: RCTEventEmitter {
     // 锁屏/控制中心按钮灰、状态错（2026-12-13 真机）。必须 load 前设置，
     // 引擎创建即开。AppDelegate 只写歌词行信息，不再抢遥控。
     created.ownsAudioNowPlaying = true
+    // 裸 FLAC 走 AE 软件解码宿主（无 AVPlayer 会话），卡片归
+    // ownsSoftwareNowPlaying 管：只开 ownsAudioNowPlaying 时身份暂存了
+    // 却没人发布，控制中心/锁屏一直「未在播放」（真机实证）。
+    // 两条 audioOnly 路径（AVPlayer 宿主 / 软件宿主）都开，load 时
+    // AE 按实际路由选发布者。
+    created.ownsSoftwareNowPlaying = true
     // 必须注册上下首：不注册 AE 默认显示快退/快进 10 秒（remoteSkipInterval），
     // 注册后 AE 自动禁用 skip pair、卡片显示上下首。命令经 LXRemoteCommand
     // 通知投递 JS 队列（next/previous 分支），与 AppDelegate 旧入口同链。

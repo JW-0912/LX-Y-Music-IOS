@@ -1185,10 +1185,18 @@ static void LXApplyNowPlayingInfo(void) {
     dispatch_async(dispatch_get_main_queue(), ^{ LXApplyNowPlayingInfo(); });
     return;
   }
-  // AE ownsAudioNowPlaying 时卡片唯一写者是 AE 会话。AppDelegate 再写
-  // center（尤其缓存空时写 nil / 写 playbackState）会把 AE 的卡片打空、
-  // 按钮变灰（#59 真机：控制中心空卡）。此时只保命令启用，不碰中心。
-  if (LXAetherSessionActive) return;
+  // AE 接管时卡片主写者是 AE 会话。AppDelegate 常规不写 center
+  // （缓存空时写 nil 会把卡片打空、按钮变灰，#59 真机）。
+  // 例外自愈：AE 没把卡片发出来（center 为空）而缓存里有完整标题时，
+  // 补发一份完整信息——宁可双写同内容，也不能让控制中心一直空卡。
+  if (LXAetherSessionActive) {
+    BOOL cacheHasTitle = NO;
+    @synchronized (LXLyricLock()) {
+      id cachedTitle = LXNowPlayingInfoCache[MPMediaItemPropertyTitle];
+      cacheHasTitle = [cachedTitle isKindOfClass:[NSString class]] && ((NSString *)cachedTitle).length > 0;
+    }
+    if (!cacheHasTitle || [MPNowPlayingInfoCenter defaultCenter].nowPlayingInfo != nil) return;
+  }
   @synchronized (LXLyricLock()) {
     MPNowPlayingInfoCenter *center = [MPNowPlayingInfoCenter defaultCenter];
     LXNowPlayingLastPublishAtMs = CACurrentMediaTime() * 1000.0;
