@@ -156,15 +156,19 @@ const VerticalNew = memo(({ componentId }: { componentId: string }) => {
   const pageBottomPadding = useMemo(() => ({
     paddingBottom: isSmallWindow ? 0 : PAGE_BOTTOM_PADDING,
   }), [isSmallWindow])
-  // 信息区定高：按定版数值逐项算出「内容最满时」的高度（专辑行 + 翻译行
-  // 都在），与 SongInfo / MiniLyric / SourceQualityBadge 的实际布局一一
-  // 对应（改那边字号/行距/间距时须同步这里，契约
+  // 信息区实际总高只用来算封面上限，不再拿来定信息区高度：
+  // 按定版数值逐项算出，与 SongInfo / MiniLyric / SourceQualityBadge
+  // 的实际布局一一对应（改那边字号/行距/间距时须同步这里，契约
   // scripts/sim-playdetail-vertical-layout.js 会校验关键数值）。
-  // 这是切歌抖动的根治点，不靠在歌词行间塞空白占位行：
-  // picPageContainerNew 是 space-between（封面贴顶、信息区贴底），信息区
-  // 若随内容高矮变化，它的顶边（歌名）就被反向顶着上下跳，封面上限也
-  // 跟着变。把信息区高度定死、内容顶端锚定后，翻译行/专辑有无只影响
-  // 区内下方留白，封面尺寸与歌名位置恒定；歌词三行间隙也恢复等距。
+  // 信息区本身是自然高度、贴底（space-between 第二段）：无翻译时不再在
+  // 区底预留一整行翻译高，歌词下一行直接贴近下方操作区（只隔
+  // PAGE_BOTTOM_PADDING），不塞空白占位行。翻译行出现时多出的高度由
+  // MiniLyric 从「徽标 ↔ 歌词」间距里扣回（见 MiniLyric 的
+  // translationCompensation），正常屏信息区总高有/无翻译完全一致，
+  // 所以封面上限按这个实际总高算即可，不必再为翻译行重复预留——
+  // 之前按「最满高度」算上限把大封面压小了约一行翻译高 + 一份呼吸
+  // 间距（用户 2026-12-13 参考图：大圆形封面约占屏宽 62%）。
+  // 小屏间距不够全额扣回，未扣回的剩余量计入总高，封面不压操作区。
   const reservedInfoHeight = useMemo(() => {
     // SongInfo：marginTop/marginBottom（小屏 override 8/4）+ 歌名 30 + 行距 10
     // + 歌手 18 + 行距 10 + 专辑 14（有才计）+ 徽标行 marginTop 10 + 徽标高
@@ -176,12 +180,11 @@ const VerticalNew = memo(({ componentId }: { componentId: string }) => {
       10 + getFixedLineHeight(9) + 4
     // MiniLyric：marginTop 8 + paddingVertical 4×2 + 各行固定行高 + 行距
     // （正常 12 / 小屏 6，挂在间隙下边那一行）。正常三行 16/20/16，
-    // 小屏只显示当前行 17；翻译行 15（小屏 14）按「有翻译」计入定高，
-    // 无翻译时这段高度留在信息区底部作留白，不进歌词行间。
+    // 翻译行高度已从 marginTop 扣回、不计入总高；小屏只显示当前行 17，
+    // 翻译行 14 未扣回的剩余量（行距 6 + 行高 - 最多扣 12）计入。
     const miniLyricHeight = 8 + 4 * 2 + (isSmallWindow
-      ? getFixedLineHeight(17) + 6 + getFixedLineHeight(14)
+      ? getFixedLineHeight(17) + Math.max(0, 6 + getFixedLineHeight(14) - 12)
       : getFixedLineHeight(16) + 12 + getFixedLineHeight(20) +
-        12 + getFixedLineHeight(15) +
         12 + getFixedLineHeight(16))
     // infoContainer 的 marginTop = containerPaddingH
     return containerPaddingH + songInfoHeight + miniLyricHeight
@@ -190,11 +193,11 @@ const VerticalNew = memo(({ componentId }: { componentId: string }) => {
     if (picPageHeight <= 0) return 0
     const paddingBottom = isSmallWindow ? 0 : PAGE_BOTTOM_PADDING
     const freeSpace = picPageHeight - containerPaddingH - paddingBottom - reservedInfoHeight
-    // 留一点「封面 ↔ 信息块」的呼吸间距：取剩余空间的 8%，最多 32pt、最少 8pt。
-    // 间距取得小是为了尽量把剩余空间让给「封面大小」设置——竖屏封面页的可用余量
-    // 主要由「容器高 − 信息块预留高」决定，余量本身就不大。
-    const gap = Math.min(32, Math.max(8, freeSpace * 0.08))
-    return Math.max(0, freeSpace - gap)
+    // 不再额外扣「呼吸间距」：信息区 marginTop + SongInfo marginTop 20
+    // 已经是封面与歌名之间的间距，再扣一份只会把大封面压小（参考图
+    // 封面约占屏宽 62%，就是贴着这个上限）。剩余空间全给封面，
+    // 封面放大到上限时信息区仍完整落在容器内、不压下方操作区。
+    return Math.max(0, freeSpace)
   }, [picPageHeight, reservedInfoHeight, containerPaddingH, isSmallWindow])
 
   return (
@@ -227,10 +230,10 @@ const VerticalNew = memo(({ componentId }: { componentId: string }) => {
                     reservedInfoHeight），不随信息块实测高度/歌词换行浮动。 */}
                 <Pic componentId={componentId} maxCoverHeight={maxCoverHeight} />
               </View>
-              {/* 定高 + 顶端锚定：高度恒为 reservedInfoHeight（含 marginTop），
-                  内容从顶往下排。翻译行出现/消失只动区内下一行与底部留白，
-                  歌名顶边与封面尺寸都不跳（见 reservedInfoHeight 说明）。 */}
-              <View style={[styles.infoContainer, { paddingHorizontal: containerPaddingH, marginTop: containerPaddingH, height: reservedInfoHeight - containerPaddingH }]}>
+              {/* 自然高度 + 贴底：不设定高、不在区底预留翻译行高度，
+                  歌词下一行贴近下方操作区。翻译行高度由 MiniLyric 从
+                  徽标↔歌词间距扣回，总高不变、歌名与封面不跳。 */}
+              <View style={[styles.infoContainer, { paddingHorizontal: containerPaddingH, marginTop: containerPaddingH }]}>
                 <SongInfo componentId={componentId} />
                 <MiniLyric
                   onPress={handleSwitchToLyricPage}
@@ -291,11 +294,11 @@ const styles = createStyle({
   infoContainer: {
     flex: 0,
     flexShrink: 0,
-    justifyContent: 'flex-start',
   },
   miniLyricContainerNew: {
     paddingHorizontal: 10,
-    marginTop: 8,
+    // marginTop 由 MiniLyric 自己给（基础 8，翻译行出现时扣回翻译高，
+    // 见 MiniLyric 的 translationCompensation），这里不再写死。
   },
   miniLyricAlignLeft: {
     alignItems: 'flex-start',

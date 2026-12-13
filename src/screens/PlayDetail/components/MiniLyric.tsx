@@ -57,9 +57,14 @@ const MiniLyric = ({ onPress, style }: { onPress?: () => void, style?: any }) =>
   }, [activeLine, lyricLines])
 
   // 翻译行有才渲染、没有就不占行（用户 2026-12-13 亲定，不许塞空白占位行，
-  // 否则当前行↔下一行间隙比上一行↔当前行多出一整行高）。切歌抖动的根因
-  // 不在这里补：信息区在 VerticalNew 里是定高 + 内容顶端锚定，翻译行出现
-  // 只把下一行往下推，封面/歌名/当前行位置都不动。
+  // 否则当前行↔下一行间隙比上一行↔当前行多出一整行高；也不许在信息区
+  // 底部预留翻译高，否则歌词与下方操作区隔一大块空）。
+  // 翻译行出现时多出的高度（行距 + 翻译行高）从本块 marginTop 里扣回：
+  // 徽标↔歌词的间距相应收窄，信息区总高不变，贴底布局下封面、歌名、
+  // 徽标和歌词下一行的位置都不跳，只有上一行/当前行随翻译行上移。
+  // 正常屏间距足够全额扣回（30 + 8 + paddingTop 4 - 33 = 9pt 余量）；
+  // 小屏间距只有 4 + 8 + 4 = 16pt，最多扣到余 4pt，其余如实让信息区
+  // 变高（小屏本来就贴底，歌名上移剩余量，不重叠、不溢出）。
 
   const activeColor = theme.isDark ? theme['c-font'] : theme['c-primary']
   const inactiveColor = theme['c-font-label']
@@ -76,6 +81,13 @@ const MiniLyric = ({ onPress, style }: { onPress?: () => void, style?: any }) =>
   const contentStyle = useMemo<StyleProp<TextStyle>>(() => ({ textAlign, marginTop: lineGap, lineHeight: currentLineHeight }), [textAlign, lineGap, currentLineHeight])
   const subLineStyle = useMemo<StyleProp<TextStyle>>(() => ({ textAlign, marginTop: lineGap, lineHeight: neighborLineHeight }), [textAlign, lineGap, neighborLineHeight])
   const translationStyle = useMemo<StyleProp<TextStyle>>(() => ({ textAlign, marginTop: lineGap, lineHeight: translationLineHeight }), [textAlign, lineGap, translationLineHeight])
+  // 基础 marginTop 8（与 VerticalNew 的 reservedInfoHeight 计算口径一致）；
+  // 翻译行出现时扣回翻译高，扣法见上方说明。style prop 不再带 marginTop，
+  // 这里是唯一出处，避免两处写死互相覆盖。
+  const translationCompensation = translationLine
+    ? Math.min(lineGap + translationLineHeight, (isSmallWindow ? 4 : 30) + 8 + 4 - (isSmallWindow ? 4 : 9))
+    : 0
+  const containerMarginTop = 8 - translationCompensation
   // 空占位必须用不换行空格：RN 里空字符串的 <Text> 高度为 0，起不到占位作用。
   const BLANK = '\u00A0'
 
@@ -83,7 +95,7 @@ const MiniLyric = ({ onPress, style }: { onPress?: () => void, style?: any }) =>
     <TouchableOpacity
       onPress={onPress}
       activeOpacity={0.7}
-      style={[styles.container, style]}
+      style={[styles.container, style, { marginTop: containerMarginTop }]}
       accessibilityRole="button"
       accessibilityLabel={currentLine ?? undefined}
     >
