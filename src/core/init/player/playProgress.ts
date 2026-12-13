@@ -55,8 +55,9 @@ const anchoredPositionMs = (position: number, snapshotAt: number, ageMs: number,
 // 病根：100ms 慢校准每拍把 audioClock 硬重锚到采样位置，桥往返抖动与
 // 快照年龄估计误差被原样灌进歌词时钟，扫亮速度一拍快一拍慢。AE 位置
 // 本身稳定且逐字已确认完美，绝不动；只对 nativeFlac 软纠偏：
-// 误差 ≤15ms 死区内不重锚（时钟按自身锚点平滑外推，扫亮匀速）；
-// 15~300ms 只追 30%（几拍平滑收敛，不许一拍跳变）；>300ms 视为真实
+// 误差 ≤20ms 死区内不重锚（时钟按自身锚点平滑外推，扫亮匀速）；
+// 20~300ms 只追 12%（慢漂移纠偏，不许一拍跳变；真机实测追 30% 时
+// 采样抖动仍有三成灌进扫亮，看门狗等于没起作用，故降增益）；>300ms 视为真实
 // 失步（seek 落地/事件丢失）硬重锚。forceHard 用于缓冲恢复首拍——
 // 时钟被 hold 冻结过，采样与冻结值之差不是抖动，必须整段对齐。
 const anchorAudioClockWatchdog = (sampledMs: number, rate: number, forceHard = false) => {
@@ -66,12 +67,12 @@ const anchorAudioClockWatchdog = (sampledMs: number, rate: number, forceHard = f
   }
   const clockMs = audioClock.getTime() * 1000
   const errorMs = sampledMs - clockMs
-  if (Math.abs(errorMs) <= 15) return
+  if (Math.abs(errorMs) <= 20) return
   if (Math.abs(errorMs) > 300) {
     audioClock.setAnchor(sampledMs, rate, true)
     return
   }
-  audioClock.setAnchor(clockMs + errorMs * 0.3, rate, true)
+  audioClock.setAnchor(clockMs + errorMs * 0.12, rate, true)
 }
 
 // 行级探针的引擎时间：nativeFlac 用看门狗纠偏后的时钟时间（加回补偿量
@@ -1092,7 +1093,14 @@ export default () => {
     // 例外：用户就是 seek 到开头（seek 目标 ≤ 0.5），那 0 是真的，放行。
     if (position <= 0.5 && playerState.progress.nowPlayTime > 2 && (seekTargetPosition == null || seekTargetPosition > 0.5)) return
     setNowPlayTime(position)
-    anchorAudioClockWatchdog(position * 1000 - getLyricClockCompensationMs(), rate || settingState.setting['player.playbackRate'])
+    // nativeFlac 快路径不锚歌词时钟：该事件位置是原生歌词时钟外推值、无
+    // 时间戳，JS 收到时刻与发出时刻差一个可变事件队列延迟，拿它锚时钟
+    // 等于把可变延迟灌进逐字；且与 100ms 带戳慢校准两路源互相打架，
+    // 看门狗被来回拽、等于没起作用（2026-12-14 真机）。nativeFlac 时钟
+    // 只认带戳慢校准一路；快路径仍驱动进度 UI 与行级探针。其它引擎不变。
+    if (!isNativeFlacActive()) {
+      anchorAudioClockWatchdog(position * 1000 - getLyricClockCompensationMs(), rate || settingState.setting['player.playbackRate'])
+    }
     // 行级自愈探针（快路径层，≤250ms 收敛）：守卫条件（确认在播/非缓冲/非拖动/非
     // seek 窗口）已在上方逐条检查，position 为原生歌词时钟外推的引擎位置。覆盖
     // 「playing 事件被丢弃但快路径已复活」的窗口，比 1s 慢校准更快自愈。

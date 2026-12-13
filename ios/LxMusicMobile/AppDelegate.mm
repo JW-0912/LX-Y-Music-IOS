@@ -4459,11 +4459,13 @@ RCT_EXPORT_MODULE();
   if (self.dryMixerNode != nil) latency += MAX(0, self.dryMixerNode.latency);
   if (self.soundEffectMixerNode != nil) latency += MAX(0, self.soundEffectMixerNode.latency);
   latency += MAX(0, self.engine.mainMixerNode.latency);
-  latency += MAX(0, self.engine.outputNode.latency);
   double presentationLatency = self.engine.outputNode.presentationLatency;
   if (presentationLatency > 0) {
+    // presentationLatency 已含 outputNode 自身处理延迟+硬件呈现延迟，
+    // 再加 outputNode.latency 是重复扣（位置恒滞后一截），只取呈现延迟。
     latency += presentationLatency;
   } else {
+    latency += MAX(0, self.engine.outputNode.latency);
     AVAudioSession *session = [AVAudioSession sharedInstance];
     latency += MAX(0, session.outputLatency) + MAX(0, session.IOBufferDuration);
   }
@@ -5073,9 +5075,14 @@ RCT_EXPORT_MODULE();
   }
   double expectedPosition = self.watchdogPositionSeconds + dt * MAX(self.currentRate, 0.0f);
   double errorSeconds = rawPosition - expectedPosition;
-  double maxCorrectionSeconds = 0.03 + dt * 0.5;
+  // 纠偏增益模型（2026-12-14 真机：旧限幅 30ms+半采样间隔在 100ms
+  // 采样下每拍放行 80ms，±120ms 抖动大半穿透，看门狗等于没起作用）：
+  // 按时间常数 0.3s 的指数增益追误差，单拍纠偏再钳在 10ms+采样间隔
+  // 20% 内——抖动被压到约一成，真实偏差约 1s 内平滑收敛，不跳变。
+  double watchdogGain = 1.0 - exp(-dt / 0.3);
+  double maxCorrectionSeconds = 0.01 + dt * 0.2;
   double correctedPosition = expectedPosition +
-    LXClampDouble(errorSeconds, -maxCorrectionSeconds, maxCorrectionSeconds);
+    LXClampDouble(errorSeconds * watchdogGain, -maxCorrectionSeconds, maxCorrectionSeconds);
   // 单调守卫：同代际播放中发布位置永不后退，后退采样只许让它慢一点追。
   correctedPosition = MAX(correctedPosition, self.watchdogPositionSeconds);
   if (fabs(errorSeconds) > 0.04) {
