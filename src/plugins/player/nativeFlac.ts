@@ -219,9 +219,12 @@ export const getNativeFlacPosition = async() => {
 export const getNativeFlacPositionStamped = async(): Promise<StampedPosition | null> => {
   if (!currentTrackId) return null
   if (currentMode == 'stream') {
+    const startedAt = Date.now()
     const stamped = await getStreamingFlacPositionStamped().catch(() => null)
     if (!stamped) return null
-    return { position: stamped.position, snapshotAt: stamped.snapshotAt, ageMs: 0 }
+    // snapshotAt 是原生时钟戳（给原生歌词时钟回放用）；ageMs 给 JS 锚点用：
+    // 快照产生于桥往返中点附近，写 0 会让 audioClock 锚点恒定滞后一个往返。
+    return { position: stamped.position, snapshotAt: stamped.snapshotAt, ageMs: (Date.now() - startedAt) / 2 }
   }
   return null
 }

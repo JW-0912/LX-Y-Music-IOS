@@ -86,6 +86,25 @@ check('解码侧 applyPendingSeek 清下游管线残留', /\[self flushDownstrea
 check('引擎启动留痕实测管线延迟（再不准先看数不猜常数）',
   /pipelineLatency=%\.1fms/.test(SRC))
 
+const bufferingFn = windowBetween(SRC, '- (void)scheduleBufferingStateForGeneration:', '- (void)scheduleEndedStateForGeneration:')
+check('缓冲通知不先关源、提前 return 复位标记（防位置永久冻结）',
+  !/_sourceRenderingEnabled\.store\(false/.test(bufferingFn.split('dispatch_async')[0]) &&
+  /_bufferingNotificationScheduled\.store\(false/.test(bufferingFn))
+check('PCM 写入与 seek 清环同队列串行+代际校验（旧帧不串到落点前）',
+  /frameGeneration != self\.playbackGeneration \|\| self\.seekRequested/.test(SRC))
+check('渲染回调代际守卫（旧帧计数/映射不记到新锚点）',
+  /callbackGeneration == generationAtEntry/.test(SRC))
+check('seek/缓冲恢复低阈值出声',
+  /resumeAfterBuffering \? MIN\(self\.startThresholdSeconds, 0\.5\)/.test(SRC))
+
+const playProgress = fs.readFileSync(path.join(ROOT, 'src/core/init/player/playProgress.ts'), 'utf8')
+check('nativeFlac 不走未验证 seek 重发/出声回拉/缓冲探测（精确帧 seek 不二次缓冲）',
+  (playProgress.match(/driver != 'nativeFlac'/g) || []).length >= 2 &&
+  /isAetherActive\(\) \|\| isNativeFlacActive\(\)\) return/.test(playProgress))
+check('nativeFlac 位置校准 100ms + 快照年龄补偿',
+  /isAetherActive\(\) \|\| isNativeFlacActive\(\)\) \? 100 : 1000/.test(playProgress) &&
+  /anchoredPositionMs\(position, stamped\.snapshotAt/.test(playProgress))
+
 if (failures > 0) {
   console.log(`\n${failures} 项失败`)
   process.exit(1)

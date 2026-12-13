@@ -4,6 +4,7 @@ import { setMaxplayTime, setNowPlayTime, setProgress } from '@/core/player/progr
 import { getTimelineDuration } from '@/core/player/timeline'
 import { setCurrentTime, getDuration, getPosition, getPositionStamped, getPlaybackEngineState, elapsedSnapshotFields } from '@/plugins/player/utils'
 import { isAetherActive } from '@/plugins/player/aetherPlayer'
+import { isNativeFlacActive } from '@/plugins/player/nativeFlac'
 import { formatPlayTime2 } from '@/utils/common'
 import { savePlayInfo } from '@/utils/data'
 import { throttleBackgroundTimer } from '@/utils/tools'
@@ -39,6 +40,16 @@ import {
 // 后整行熄灭约 1.0~1.1 秒才开始扫亮），用户体感「人声出来三四个字歌词才亮」。
 // 现 LYRIC_OFFSET_MS=+100，故补偿定 0。以后改行级偏移必须同改此处。
 const getLyricClockCompensationMs = () => 100 - getLyricOffsetMs()
+
+// nativeFlac 带戳快照锚进 audioClock 时补快照年龄：快照产生于桥往返中点
+// （ageMs），锚定又在状态查询之后，把 position 原样钉在「现在」会让逐字
+// 恒定滞后一个往返+查询时长。只对带原生戳的快照（nativeFlac）补偿，
+// AE/AVPlayer 路径不动（逐字已确认完美）。补偿钳在 0.5s 内防异常值。
+const anchoredPositionMs = (position: number, snapshotAt: number, ageMs: number, calibStartedAt: number) => {
+  if (snapshotAt <= 0) return position * 1000 - getLyricClockCompensationMs()
+  const snapshotAgeMs = Math.min(Math.max(Date.now() - calibStartedAt - ageMs, 0), 500)
+  return position * 1000 + snapshotAgeMs * (settingState.setting['player.playbackRate'] || 1) - getLyricClockCompensationMs()
+}
 
 // 对齐上游 usePlaybackPersistence 的保存语义：始终持久化播放位置，
 // time 按开关取值——「记住播放进度」开启存真实进度，关闭存 0（下次从头播）。
@@ -193,7 +204,7 @@ export default () => {
         return
       }
 
-      audioClock.setAnchor(position * 1000 - getLyricClockCompensationMs(), settingState.setting['player.playbackRate'], playerState.isPlay)
+      audioClock.setAnchor(anchoredPositionMs(position, stamped.snapshotAt, stamped.ageMs, calibStartedAt), settingState.setting['player.playbackRate'], playerState.isPlay)
       // 回传引擎真实位置：重锚原生歌词/位置时钟（控制中心/灵动岛歌词与进度 UI 同源
       // 校准）。nativeFlac 路径带原生时钟戳精确回放；AVPlayer 路径无原生戳——快照
       // 产生于发起后 stamped.ageMs（往返半程）处，重锚发起时快照年龄 = 已流逝总时长
@@ -285,7 +296,7 @@ export default () => {
     // 慢校准只做「引擎位置 → 锚点」与「行二分查表纠偏」。输出延迟补偿：AE 桥没有暴露可靠的
     // 输出延迟数（没有实测的输出延迟可读），没有可信的数可减，故不做补偿、不硬凑；
     // 锚点取桥往返中点时间，误差约 10-20ms，已在目标范围内。
-    const intervalMs = Platform.OS == 'ios' && isAetherActive() ? 100 : 1000
+    const intervalMs = Platform.OS == 'ios' && (isAetherActive() || isNativeFlacActive()) ? 100 : 1000
     updateTimeout = setInterval(() => {
       if (isDraggingNow()) return
       getCurrentTime()
@@ -390,7 +401,7 @@ export default () => {
       if (seekLandingTarget != null && seekLandingMusicId == musicId) clearSeekLanding()
       engineConfirmedPlaying = true
       isBufferingHold = false
-      audioClock.setAnchor(stamped.position * 1000 - getLyricClockCompensationMs(), settingState.setting['player.playbackRate'], true)
+      audioClock.setAnchor(anchoredPositionMs(stamped.position, stamped.snapshotAt, stamped.ageMs, calibStartedAt), settingState.setting['player.playbackRate'], true)
       // 回退守卫（与快路径/慢校准同规）：seek 落地瞬间 sourceTime 可滞后落点
       // 0.3~1.5s，此时 seek 窗口可能已被快路径提前清掉，滞后值直发会让进度条
       // 缩一截再跳回；< 2s 的向后发布丢弃，时钟重锚不受影响，下一拍恢复真实值。
@@ -436,7 +447,7 @@ export default () => {
         // 未验证 seek 兑现：标记在、经历过缓冲、未过期 → 在已成熟的引擎上把
         // seek 无条件重发一次（不看出声回拉的偏差判定，盲区正是它测不出的
         // 那种偏差）。重发走与回拉相同的布防/重锚路径；标记只兑现一次。
-        if (event.driver != 'aether' && pendingSeekVerify != null && pendingSeekVerify.musicId == musicId && pendingSeekVerify.sawBuffering && Date.now() - pendingSeekVerify.armedAt < 15000) {
+        if (event.driver != 'aether' && event.driver != 'nativeFlac' && pendingSeekVerify != null && pendingSeekVerify.musicId == musicId && pendingSeekVerify.sawBuffering && Date.now() - pendingSeekVerify.armedAt < 15000) {
           const verifyTarget = pendingSeekVerify.target
           pendingSeekVerify = null
           void setCurrentTime(verifyTarget).then((targetPosition) => {
@@ -478,7 +489,7 @@ export default () => {
         // 新鲜度守卫：playing 事件丢失时 restorePlayTime 会滞留（探针已自愈行级），
         // 迟到的 playing 若还拿陈旧意图做偏差比较，会把音频拉回早已过去的旧目标——
         // 意图超过 15s 一律作废（正常 seek 的 playing 都在秒级到达）。
-        if (event.driver != 'aether' && resumeTime != null && pullBackCount < 3 && Date.now() - lastSeekIntentAt < 15000) {
+        if (event.driver != 'aether' && event.driver != 'nativeFlac' && resumeTime != null && pullBackCount < 3 && Date.now() - lastSeekIntentAt < 15000) {
           void getPosition().then((position) => {
             if (!playerState.isPlay || playerState.musicInfo.id != musicId) return
             const currentMusicInfo = playerState.playMusicInfo.musicInfo
@@ -678,7 +689,7 @@ export default () => {
   const startBuffering = () => {
     // AE 远程流缓冲靠引擎自己恢复；看门狗 3s 探测 seek + 出声回拉会在
     // 续播/seek 缓冲中途再打一发 seek，缓冲重启、卡更久。AE 不走探测。
-    if (isAetherActive()) return
+    if (isAetherActive() || isNativeFlacActive()) return
     if (mediaBuffer.timeout != null) return
     const track = playerState.musicInfo.id
     if (!track) return

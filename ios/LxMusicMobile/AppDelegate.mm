@@ -4225,6 +4225,7 @@ RCT_REMAP_METHOD(updateEqualizerConfig, updateEqualizerConfig:(NSDictionary *)co
 @property (nonatomic, assign) float pannerPhase;
 @property (nonatomic, assign) BOOL seekRequested;
 @property (nonatomic, assign) BOOL seekInProgress;
+@property (nonatomic, assign) BOOL resumeAfterBuffering; // 缓冲后恢复用低阈值，不再等满起播缓冲
 #if LX_HAS_LIBFLAC
 @property (nonatomic, assign) FLAC__StreamDecoder *decoder;
 #endif
@@ -4513,13 +4514,20 @@ RCT_EXPORT_MODULE();
 
 - (void)scheduleBufferingStateForGeneration:(int64_t)generation {
   if (_bufferingNotificationScheduled.exchange(true, std::memory_order_acq_rel)) return;
-  _sourceRenderingEnabled.store(false, std::memory_order_release);
+  // 不在渲染回调里先关源：队列只是短暂低于阈值时解码器马上能补上，先关源
+  // 再等 1.5s 阈值恢复 = 人为制造静音段、歌词整行冻住。是否真进缓冲由
+  // renderQueue 复核队列后决定；所有提前 return 必须复位 scheduled 标记，
+  // 否则 seek/切歌使 generation 失配时标记粘滞、源被关死、位置永久冻结
+  // （2026-12-14 原型版录屏后段逐字不扫的根因之一）。
   dispatch_async(self.renderQueue, ^{
+    _bufferingNotificationScheduled.store(false, std::memory_order_release);
     if (generation != self.playbackGeneration) return;
-    if (_sourceRenderingEnabled.load(std::memory_order_acquire)) return;
     if (self.stopRequested || self.manualPause || !self.playbackStarted) return;
+    if (self.sampleRate > 0 && (double)[self currentQueuedFrameCountLocked] / self.sampleRate >= 0.35) return;
+    _sourceRenderingEnabled.store(false, std::memory_order_release);
     self.lastKnownPosition = [self currentPlaybackPositionLocked];
     self.playbackStarted = NO;
+    self.resumeAfterBuffering = YES;
     self.currentState = @"buffering";
     [self emitState:@"buffering" position:@(self.lastKnownPosition) duration:@(self.duration)];
   });
@@ -4527,11 +4535,11 @@ RCT_EXPORT_MODULE();
 
 - (void)scheduleEndedStateForGeneration:(int64_t)generation {
   if (_endedNotificationScheduled.exchange(true, std::memory_order_acq_rel)) return;
-  _sourceRenderingEnabled.store(false, std::memory_order_release);
   dispatch_async(self.renderQueue, ^{
+    _endedNotificationScheduled.store(false, std::memory_order_release);
     if (generation != self.playbackGeneration) return;
-    if (_sourceRenderingEnabled.load(std::memory_order_acquire)) return;
     if (self.stopRequested || self.streamError != nil || !self.downloadCompleted || [self currentQueuedFrameCountLocked] > 0) return;
+    _sourceRenderingEnabled.store(false, std::memory_order_release);
     self.lastKnownPosition = [self currentPlaybackPositionLocked];
     self.playbackStarted = NO;
     self.currentState = @"stopped";
@@ -4552,6 +4560,7 @@ RCT_EXPORT_MODULE();
   _streamFinished.store(false, std::memory_order_release);
   _stopRequestedFlag.store(false, std::memory_order_release);
   self.playbackStarted = NO;
+  self.resumeAfterBuffering = NO;
   self.manualPause = NO;
   self.interruptedBySystem = NO;
   self.duration = 0;
@@ -5040,6 +5049,7 @@ RCT_EXPORT_MODULE();
     return noErr;
   }
 
+  int64_t generationAtEntry = _renderPlaybackGeneration.load(std::memory_order_acquire);
   NSUInteger activeChannels = MIN((NSUInteger)bufferCount, self.channels);
   size_t framesRead = _pcmBuffer->read(channelPointers, frameCount, activeChannels);
   if (framesRead > 0) {
@@ -5075,14 +5085,19 @@ RCT_EXPORT_MODULE();
     }
   }
 
-  int64_t renderedBefore = _renderedFrames.fetch_add((int64_t)framesRead, std::memory_order_acq_rel);
-  if (framesRead > 0 && timestamp != NULL && (timestamp->mFlags & kAudioTimeStampHostTimeValid)) {
-    _renderMapMediaFrame.store(_anchorFrameAtomic.load(std::memory_order_acquire) + renderedBefore,
-                               std::memory_order_release);
-    _renderMapHostTime.store(timestamp->mHostTime, std::memory_order_release);
-    _renderMapGeneration.store(_renderPlaybackGeneration.load(std::memory_order_acquire),
-                               std::memory_order_release);
-    _renderMapValid.store(true, std::memory_order_release);
+  // seek/切歌竞态：回调取帧期间代际已前进（清环+换锚点）时，这块旧帧的
+  // 计数与映射绝不能记到新锚点上，否则位置被旧 rendered 总数污染。
+  int64_t callbackGeneration = _renderPlaybackGeneration.load(std::memory_order_acquire);
+  if (callbackGeneration == generationAtEntry) {
+    int64_t renderedBefore = _renderedFrames.fetch_add((int64_t)framesRead, std::memory_order_acq_rel);
+    if (framesRead > 0 && timestamp != NULL && (timestamp->mFlags & kAudioTimeStampHostTimeValid) &&
+        _renderPlaybackGeneration.load(std::memory_order_acquire) == callbackGeneration) {
+      _renderMapMediaFrame.store(_anchorFrameAtomic.load(std::memory_order_acquire) + renderedBefore,
+                                 std::memory_order_release);
+      _renderMapHostTime.store(timestamp->mHostTime, std::memory_order_release);
+      _renderMapGeneration.store(callbackGeneration, std::memory_order_release);
+      _renderMapValid.store(true, std::memory_order_release);
+    }
   }
   if (isSilence != NULL) *isSilence = framesRead == 0;
 
@@ -5190,11 +5205,18 @@ RCT_EXPORT_MODULE();
   if (self.engine == nil || !self.engine.isRunning) return;
   int64_t queuedFrames = [self currentQueuedFrameCountLocked];
   double queuedSeconds = (double)queuedFrames / self.sampleRate;
-  if (!self.playbackStarted && (queuedSeconds >= self.startThresholdSeconds || (self.downloadCompleted && queuedFrames > 0))) {
+  // seek/缓冲恢复不等满起播阈值：解码器补给快于实时，0.5s 已够续上；
+  // 等 1.5s 只会拉长 seek 静默、让落点听感与歌词时钟脱节。
+  double threshold = self.resumeAfterBuffering ? MIN(self.startThresholdSeconds, 0.5) : self.startThresholdSeconds;
+  if (!self.playbackStarted && (queuedSeconds >= threshold || (self.downloadCompleted && queuedFrames > 0))) {
     _sourceRenderingEnabled.store(true, std::memory_order_release);
     _bufferingNotificationScheduled.store(false, std::memory_order_release);
     _endedNotificationScheduled.store(false, std::memory_order_release);
     self.playbackStarted = YES;
+    self.resumeAfterBuffering = NO;
+    // 出声事件带此刻真实位置（seek 落点 = anchor - 管线延迟），不用陈旧的
+    // lastKnownPosition，JS 重锚才不会把歌词钉在旧位置。
+    self.lastKnownPosition = [self currentPlaybackPositionLocked];
     [self emitState:@"playing" position:@(self.lastKnownPosition) duration:@(self.duration)];
   }
 }
@@ -5269,6 +5291,7 @@ RCT_EXPORT_MODULE();
     _renderMapValid.store(false, std::memory_order_release);
     self.lastKnownPosition = clampedPosition;
     self.playbackStarted = NO;
+    self.resumeAfterBuffering = YES;
   });
 }
 #endif
@@ -5295,18 +5318,27 @@ RCT_EXPORT_MODULE();
     }
   }
 
-  size_t writtenFrames = _pcmBuffer->write(channelPointers.data(), playableFrames, self.channels);
-  if (writtenFrames != playableFrames) {
-    self.streamError = LXError(@"streaming_flac_buffer", @"Streaming PCM ring buffer overflow");
-    [self emitErrorMessage:self.streamError.localizedDescription];
-    return;
-  }
-
+  // PCM 写入必须与 seek/切歌的清环在同一队列串行，并带代际校验：
+  // 此前写入在解码线程裸跑，桥侧 seek 清环后旧位置帧仍可能写进环里排在
+  // 落点音频前面出声（落点先漏一截旧声音、位置锚点却已是目标，整首偏移）。
+  int64_t frameGeneration = _renderPlaybackGeneration.load(std::memory_order_acquire);
+  __block BOOL writeFailed = NO;
   dispatch_sync(self.renderQueue, ^{
-    if (self.sourceNode == nil || self.stopRequested) return;
+    if (frameGeneration != self.playbackGeneration || self.seekRequested || self.stopRequested) return;
+    if (_pcmBuffer == nullptr) return;
+    size_t writtenFrames = _pcmBuffer->write(channelPointers.data(), playableFrames, self.channels);
+    if (writtenFrames != playableFrames) {
+      writeFailed = YES;
+      return;
+    }
+    if (self.sourceNode == nil) return;
     [self currentQueuedFrameCountLocked];
     [self maybeStartPlaybackLocked];
   });
+  if (writeFailed) {
+    self.streamError = LXError(@"streaming_flac_buffer", @"Streaming PCM ring buffer overflow");
+    [self emitErrorMessage:self.streamError.localizedDescription];
+  }
 }
 
 - (void)startDecoderLoop {
@@ -5609,6 +5641,7 @@ RCT_REMAP_METHOD(seekTo, seekToStream:(nonnull NSNumber *)position resolver:(RCT
     _anchorFrameAtomic.store(self.completedFrames, std::memory_order_release);
     _renderMapValid.store(false, std::memory_order_release);
     self.playbackStarted = NO;
+    self.resumeAfterBuffering = YES;
   });
   if (!seekApplied || self.playbackGeneration != entryGeneration + 1 || ![entryURL isEqualToString:self.currentURL]) {
     resolve(@0);
