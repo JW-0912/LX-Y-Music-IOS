@@ -59,7 +59,7 @@ const structuralReasons = (files) => {
   }
 
   // ① 有信息分支：六个传输类命令必须常开，且不得再按缓存的播放态门控
-  const hasInfoPart = avail.slice(avail.indexOf('return;'))
+  const hasInfoPart = avail.slice(avail.lastIndexOf('return;'))
   for (const key of ['play', 'pause', 'togglePlayPause', 'nextTrack', 'previousTrack', 'changePlaybackPosition']) {
     if (!hasInfoPart.includes('commandCenter.' + key + 'Command.enabled = YES;')) {
       reasons.push('有 Now Playing 信息时 ' + key + 'Command 没有保持启用（蓝牙耳机按键会被系统吞掉）')
@@ -71,7 +71,7 @@ const structuralReasons = (files) => {
 
   // ② 无信息分支：仍必须全关 + 结束接收遥控事件（没有歌时不得抢媒体键）
   const noInfoIndex = avail.indexOf('if (!hasInfo && !hasSession && [MPNowPlayingInfoCenter defaultCenter].nowPlayingInfo == nil)')
-  const noInfoPart = noInfoIndex >= 0 ? avail.slice(noInfoIndex, avail.indexOf('return;')) : ''
+  const noInfoPart = noInfoIndex >= 0 ? avail.slice(noInfoIndex, avail.indexOf('return;', noInfoIndex)) : ''
   if (!noInfoPart) {
     reasons.push('找不到 !hasInfo 分支（没歌时必须交出遥控命令）')
   } else {

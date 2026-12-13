@@ -154,8 +154,10 @@ export const updateCurrentTrackMetadata = async(metadata: {
     if (metadata.artwork !== undefined) nowPlayingMetadata.artwork = metadata.artwork
     if (metadata.playbackRate !== undefined) nowPlayingMetadata.playbackRate = metadata.playbackRate
     await updateNowPlayingInfo(nowPlayingMetadata).catch((error) => { reportNowPlayingBridgeFailure('updateNowPlayingInfo', error) })
-    if (isAetherActive()) {
-      void setAetherNowPlayingIdentity(metadata.title ?? '', metadata.artist ?? '', metadata.artwork ?? '').catch(() => {})
+    // 不以 isAetherActive 为门：元数据常在 AE 起播前到达，门控会漏掉首发，
+    // AE 卡片无身份变空卡。身份暂存在 AE 侧，load 时回放。
+    if (metadata.title) {
+      void setAetherNowPlayingIdentity(metadata.title, metadata.artist ?? '', metadata.artwork ?? '').catch(() => {})
     }
     return
   }

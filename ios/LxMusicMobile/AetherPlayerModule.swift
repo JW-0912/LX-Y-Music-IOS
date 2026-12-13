@@ -128,6 +128,14 @@ final class AetherPlayerModule: RCTEventEmitter {
     // 锁屏/控制中心按钮灰、状态错（2026-12-13 真机）。必须 load 前设置，
     // 引擎创建即开。AppDelegate 只写歌词行信息，不再抢遥控。
     created.ownsAudioNowPlaying = true
+    // 必须注册上下首：不注册 AE 默认显示快退/快进 10 秒（remoteSkipInterval），
+    // 注册后 AE 自动禁用 skip pair、卡片显示上下首。命令经 LXRemoteCommand
+    // 通知投递 JS 队列（next/previous 分支），与 AppDelegate 旧入口同链。
+    created.setNowPlayingTrackCommands(next: {
+      NotificationCenter.default.post(name: Notification.Name("LXRemoteCommand"), object: nil, userInfo: ["command": "next"])
+    }, previous: {
+      NotificationCenter.default.post(name: Notification.Name("LXRemoteCommand"), object: nil, userInfo: ["command": "previous"])
+    })
     engine = created
     installSubscriptions(created)
     return created
@@ -251,7 +259,7 @@ final class AetherPlayerModule: RCTEventEmitter {
       // 暂停时 AE 的 AVPlayer Now Playing 会话会被系统撤下（灵动岛直接消失、
       // 控制中心变「未在播放」），而 AppDelegate 手写中心与它抢同一张卡。
       // 每次播放/暂停都把已暂存身份重喂 AE 会话，暂停态也保留卡片。
-      MainActor.assumeIsolated { self.restageNowPlayingIdentity() }
+      MainActor.assumeIsolated { self.engine?.claimNowPlaying(); self.restageNowPlayingIdentity() }
   case .seeking:
       // A seek in flight is NOT buffering. Mapping .seeking to "buffering"
       // made every seek run the full network-buffering cascade on the JS
@@ -627,7 +635,7 @@ final class AetherPlayerModule: RCTEventEmitter {
     if let nowPlayingArtwork {
       info[MPMediaItemPropertyArtwork] = nowPlayingArtwork
     }
-    engine.setAudioNowPlayingInfo(info)
+    engine.setNowPlayingInfo(info)
   }
 
   // Stage the same identity JS writes to MPNowPlayingInfoCenter into AE, so
@@ -668,7 +676,7 @@ final class AetherPlayerModule: RCTEventEmitter {
       if ((artwork.isEmpty && sameTitle) || artwork == self.nowPlayingArtworkURL),
          let cachedArtwork = self.nowPlayingArtwork {
         info[MPMediaItemPropertyArtwork] = cachedArtwork
-        engine.setAudioNowPlayingInfo(info)
+        engine.setNowPlayingInfo(info)
         resolve(nil)
         return
       }
@@ -678,7 +686,7 @@ final class AetherPlayerModule: RCTEventEmitter {
       if let placeholder = self.nowPlayingArtwork {
         info[MPMediaItemPropertyArtwork] = placeholder
       }
-      engine.setAudioNowPlayingInfo(info)
+      engine.setNowPlayingInfo(info)
       resolve(nil)
       // 同 URL 下载已在途：等它完成暂存，不要重复下载/取消
       guard artworkChanged, let artworkURL = URL(string: artwork) else { return }
@@ -703,7 +711,7 @@ final class AetherPlayerModule: RCTEventEmitter {
         MPMediaItemPropertyArtist: self.nowPlayingArtist,
         MPMediaItemPropertyArtwork: artworkItem,
       ]
-      engine.setAudioNowPlayingInfo(updatedInfo)
+      engine.setNowPlayingInfo(updatedInfo)
     }
   }
 

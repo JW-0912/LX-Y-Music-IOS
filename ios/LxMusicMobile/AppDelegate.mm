@@ -963,7 +963,7 @@ static void LXReinstallRemoteCommandHandlers(void) {
   }
   // AE 接管期间 removeTarget:nil 会摘掉 AE 会话绑的遥控 target，按钮随即变灰；
   // 只确保 LX 的 next/previous handler 在，不摘任何 target。
-  if (LXAetherSessionActive) { LXInstallRemoteCommandHandlers(); return; }
+  if (LXAetherSessionActive) return; // AE独占命令，不装LX handler防双投递
   MPRemoteCommandCenter *commandCenter = [MPRemoteCommandCenter sharedCommandCenter];
   [commandCenter.playCommand removeTarget:nil];
   [commandCenter.pauseCommand removeTarget:nil];
@@ -976,6 +976,9 @@ static void LXReinstallRemoteCommandHandlers(void) {
 }
 
 static void LXSyncRemoteCommandAvailability(void) {
+  // AE 独占卡片+命令：AppDelegate 再装 handler/改 enabled 会与 AE sink
+  // 抢同一共享中心（双投递、skip/track 冲突、按钮灰）。AE 期间全让。
+  if (LXAetherSessionActive) return;
   LXInstallRemoteCommandHandlers();
 
   MPRemoteCommandCenter *commandCenter = [MPRemoteCommandCenter sharedCommandCenter];
@@ -1015,6 +1018,8 @@ static void LXSyncRemoteCommandAvailability(void) {
   commandCenter.togglePlayPauseCommand.enabled = YES;
   commandCenter.nextTrackCommand.enabled = YES;
   commandCenter.previousTrackCommand.enabled = YES;
+  commandCenter.skipForwardCommand.enabled = NO;
+  commandCenter.skipBackwardCommand.enabled = NO;
   commandCenter.changePlaybackPositionCommand.enabled = YES;
   LXBeginReceivingRemoteControlEvents();
 }
@@ -1182,7 +1187,7 @@ static void LXApplyNowPlayingInfo(void) {
   // AE ownsAudioNowPlaying 时卡片唯一写者是 AE 会话。AppDelegate 再写
   // center（尤其缓存空时写 nil / 写 playbackState）会把 AE 的卡片打空、
   // 按钮变灰（#59 真机：控制中心空卡）。此时只保命令启用，不碰中心。
-  if (LXAetherSessionActive) { LXSyncRemoteCommandAvailability(); return; }
+  if (LXAetherSessionActive) return;
   @synchronized (LXLyricLock()) {
     MPNowPlayingInfoCenter *center = [MPNowPlayingInfoCenter defaultCenter];
     LXNowPlayingLastPublishAtMs = CACurrentMediaTime() * 1000.0;
