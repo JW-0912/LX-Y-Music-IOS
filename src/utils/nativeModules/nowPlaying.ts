@@ -72,6 +72,17 @@ export interface CardDiagnostics {
   reassertCount: number
   /** App 版本号（CI 注入的构建时间戳） */
   appVersion: string
+  /** AE 内核是否接管中（旧版本原生不返回该字段） */
+  aetherSessionActive?: boolean
+  /** AE 侧卡片状态：engineState / ownsNowPlaying / titleStaged / artworkStaged / artworkLoading */
+  aether?: {
+    engineCreated: boolean
+    engineState?: string
+    ownsNowPlaying?: boolean
+    titleStaged?: boolean
+    artworkStaged?: boolean
+    artworkLoading?: boolean
+  }
 }
 
 const NowPlayingModule = NativeModules.NowPlayingModule as NativeNowPlayingModule | undefined

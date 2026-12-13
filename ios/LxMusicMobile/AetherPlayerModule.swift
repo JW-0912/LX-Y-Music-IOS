@@ -94,6 +94,33 @@ final class AetherPlayerModule: RCTEventEmitter {
   private var nowPlayingArtworkLoadingURL: String?
   private var nowPlayingTitle = ""
   private var nowPlayingArtist = ""
+  // 供 AppDelegate 的「媒体卡片自检」读取 AE 侧状态（无 Mac 抓日志时的唯一诊断入口）
+  private static weak var shared: AetherPlayerModule?
+
+  override init() {
+    super.init()
+    AetherPlayerModule.shared = self
+  }
+
+  // AE 侧卡片状态快照：卡片（灵动岛/控制中心/锁屏）在 AE 期间由本模块的会话提供，
+  // AppDelegate 的自检数据看不到这一侧。放几首后卡片变空（无歌名/封面/进度）时，
+  // 用它区分是「身份没暂存」「会话没认领」还是「引擎状态异常」。
+  @objc static func diagnosticSnapshot() -> [String: Any] {
+    MainActor.assumeIsolated {
+      guard let module = AetherPlayerModule.shared else {
+        return ["engineCreated": false]
+      }
+      var out: [String: Any] = ["engineCreated": true]
+      if let engine = module.engine {
+        out["engineState"] = module.mapState(engine.state)
+        out["ownsNowPlaying"] = engine.ownsAudioNowPlaying
+      }
+      out["titleStaged"] = !module.nowPlayingTitle.isEmpty
+      out["artworkStaged"] = module.nowPlayingArtwork != nil
+      out["artworkLoading"] = module.nowPlayingArtworkLoadingURL != nil
+      return out
+    }
+  }
 
   // MARK: - RCTEventEmitter
 

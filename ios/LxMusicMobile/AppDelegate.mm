@@ -1683,7 +1683,12 @@ static void LXHandleTrackPlayerLifecycleNotification(NSNotification *notificatio
   if (!isAether && LXAetherSessionActive) return;
   if (isAether && [event isEqualToString:@"state"]) {
     NSString *aeState = [userInfo[@"state"] isKindOfClass:[NSString class]] ? userInfo[@"state"] : @"";
-    LXAetherSessionActive = !([aeState isEqualToString:@"idle"] || [aeState isEqualToString:@"stopped"]);
+    // "stopped" = 一首播完（AE .ended），引擎与会话都还在，下一首马上 load：
+    // 此时若把 AE 标成「未接管」，看门狗（每 3s）与 JS 的 play/pause 发布就会在
+    // 切歌间隙直接写共享 center（缓存为空时写 nil），把 AE 的卡片打空、按钮变灰；
+    // 新歌起播后 AE 认为信息已暂存过而不再重发，卡片就一直空白直到重启 App。
+    // 只有 "idle"（引擎被 reset，切回 RNTP 前）才交还卡片写权。
+    LXAetherSessionActive = ![aeState isEqualToString:@"idle"];
   }
   // TrackPlayer 动过音频会话（play/pause/reset/destroy…）：流式 FLAC 的「会话已接管」标记失效，
   // 下次 openStream 必须重新接管（先停用再配置），否则可能出现「引擎在跑但没有音频输出」。
@@ -6650,6 +6655,16 @@ RCT_REMAP_METHOD(getCardDiagnostics, getCardDiagnosticsWithResolver:(RCTPromiseR
     out[@"recvCount"] = @(LXRemoteCommandRecvCount);
     out[@"sinceRecvMs"] = LXNowPlayingLastRemoteCommandAtMs > 0 ? @(nowMs - LXNowPlayingLastRemoteCommandAtMs) : @(-1);
     out[@"reassertCount"] = @(LXNowPlayingSessionReassertCount);
+    // AE 侧状态：AE 播放期间卡片由 AetherPlayerModule 的会话提供，上面这些都是
+    // AppDelegate 自己的缓存，与屏幕上的卡片不是同一份数据。用类名动态取，不依赖
+    // 生成的 Swift 头文件（桥接文件不得导入它，见 AetherPlayerModuleBridge.m 头注释）。
+    Class aetherClass = NSClassFromString(@"AetherPlayerModule");
+    SEL snapshotSelector = NSSelectorFromString(@"diagnosticSnapshot");
+    if (aetherClass && [aetherClass respondsToSelector:snapshotSelector]) {
+      id snapshot = ((id (*)(id, SEL))objc_msgSend)(aetherClass, snapshotSelector);
+      if ([snapshot isKindOfClass:[NSDictionary class]]) out[@"aether"] = snapshot;
+    }
+    out[@"aetherSessionActive"] = @(LXAetherSessionActive);
     out[@"appVersion"] = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"";
     resolve(out);
   });
