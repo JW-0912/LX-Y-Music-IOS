@@ -34,4 +34,6 @@ workflows:
       - build-ios:
           filters:
             branches:
-              only: orig-single
+              only:
+                - orig-single
+                - prototype-native-dual-engine

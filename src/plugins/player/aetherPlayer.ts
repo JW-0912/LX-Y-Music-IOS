@@ -236,10 +236,17 @@ const isEncryptedAudioUrl = (url: string): boolean => {
 export const isAetherPlayerAvailable = () => Platform.OS == 'ios' && isAetherPlayerSupported
 
 export const shouldUseAetherPlayer = async(musicInfo: LX.Player.PlayMusic, url: string, quality?: LX.Quality | null) => {
-  if (!isAetherPlayerAvailable()) return false
-  // 只接远程直链；加密格式与本地文件交给原有路径。
-  if (!isRemoteUrl(url) || isEncryptedAudioUrl(url)) return false
-  return true
+  // 原型分支 prototype-native-dual-engine：AE 摘除，不再接任何播放。
+  // 双引擎 = FLAC 及以上走原生 libFLAC 解码 PCM 喂 AVAudioEngine
+  // （nativeFlac.ts / StreamingFlacPlayerModule，采样计数位置、seek 重解码），
+  // 普通音质走 TrackPlayer/AVPlayer。卡片/灵动岛/锁屏与遥控命令只归
+  // AppDelegate 一家（MPNowPlayingInfoCenter + MPRemoteCommandCenter，
+  // 上下首启用、skipForward/skipBackward 禁用），会话只有一个主人。
+  // AE 代码保留在分支里不删，验证不过可整分支弃用、orig-single 不受影响。
+  void musicInfo
+  void url
+  void quality
+  return false
 }
 
 export const prefetchAetherPlayback = async(musicInfo: LX.Player.PlayMusic, url: string, quality?: LX.Quality | null) => {

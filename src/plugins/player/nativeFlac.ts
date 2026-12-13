@@ -60,9 +60,17 @@ export const isNativeFlacPlayerAvailable = () => Platform.OS == 'ios' && isStrea
 
 const FLAC_QUALITIES = new Set<LX.Quality>(['flac', 'flac24bit', 'hires', 'master', 'atmos', 'atmos_plus'])
 
-export const shouldUseNativeFlacPlayer = async(_musicInfo: LX.Player.PlayMusic, _url: string, quality?: LX.Quality | null) => {
-  if (!settingState.setting['player.useNativeFlacPlayer']) return false
-  return quality != null && FLAC_QUALITIES.has(quality)
+export const shouldUseNativeFlacPlayer = async(_musicInfo: LX.Player.PlayMusic, url: string, quality?: LX.Quality | null) => {
+  // 原型分支：FLAC 及以上一律走原生解码，不再受「启用原生 FLAC 解码器」
+  // 设置开关门控（开关关着时 FLAC 会落 AVPlayer 裸播，seek 落点错、逐字漂移）。
+  // 普通音质不进这里，走 TrackPlayer/AVPlayer。
+  if (quality != null) return FLAC_QUALITIES.has(quality)
+  // 音质未知时按 URL 扩展名兜底判定，避免裸 FLAC 落 AVPlayer。
+  try {
+    return /\.flac$/i.test(new URL(url).pathname)
+  } catch {
+    return false
+  }
 }
 
 export const prefetchNativeFlacPlayback = async(musicInfo: LX.Player.PlayMusic, url: string, quality?: LX.Quality | null) => {

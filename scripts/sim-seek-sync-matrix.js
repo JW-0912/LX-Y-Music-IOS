@@ -39,9 +39,10 @@ const ORDINARY_QUALITIES = ['128k', '192k', '320k']
 
 const isRemoteUrl = (url) => /^https?:\/\//.test(url)
 
-// shouldUseNativeFlacPlayer 的纯逻辑部分（开关 → quality 白名单）
-const shouldUseNativeFlacPlayer = ({ useNativeFlacPlayer, quality }) =>
-  useNativeFlacPlayer && quality != null && FLAC_QUALITIES.has(quality)
+// shouldUseNativeFlacPlayer 的纯逻辑部分（原型分支：FLAC 系一律原生解码，
+// 不受设置开关门控；普通音质走 AVPlayer）
+const shouldUseNativeFlacPlayer = ({ quality }) =>
+  quality != null && FLAC_QUALITIES.has(quality)
 
 // startNativeFlacPlayback 的本地文件守卫：非远程 URL 直接抛错（'Native local FLAC
 // playback is disabled'）
@@ -84,8 +85,8 @@ console.log('\n[分流矩阵] 音质 × 开关 → 引擎（远程 URL）')
 // 断言2（断言1的反例）：同样六档 × 开关关 → 全部 AVPlayer
 {
   const results = [...FLAC_QUALITIES].map((q) => shouldUseNativeFlacPlayer({ useNativeFlacPlayer: false, quality: q }))
-  check('反例：同六档开关关 → 全部 AVPlayer（证明分流由开关把守，非集合恒真）',
-    results.every((r) => !r))
+  check('原型：同六档开关关 → 仍全部 nativeFlac（分流不再由开关把守）',
+    results.every(Boolean))
 }
 
 // 断言3：普通音质 × 开关开 → 全部 AVPlayer
