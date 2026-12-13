@@ -22,6 +22,7 @@
 #include <alloca.h>
 #include <stdlib.h>
 #include <atomic>
+#include <mach/mach_time.h>
 #include <algorithm>
 #include <memory>
 #include <utility>
@@ -4250,6 +4251,15 @@ static NSString *LXStreamingFlacDecoderErrorStatusName(FLAC__StreamDecoderErrorS
   // RT 渲染回调在途计数：cleanupAudioGraphLocked 销毁 _pcmBuffer 前必须等它归零
   // （[AVAudioEngine stop] 不保证已进入的回调已退出 → RT 线程 use-after-free）
   std::atomic<int> _renderInFlight;
+  // AE sourceTime 等价物：渲染回调时间戳给出的「媒体帧 ↔ hostTime」映射。
+  // timestamp.mHostTime 是该块第一帧的呈现时刻，位置按它外推才是可听位置
+  // （字幕级 PTS），帧计数扣管线延迟只作兜底（同 AE sourceTime 优先、
+  // currentTime 兜底）。seek/切歌靠 generation 失配作废旧映射。
+  std::atomic<int64_t> _anchorFrameAtomic;
+  std::atomic<int64_t> _renderMapMediaFrame;
+  std::atomic<uint64_t> _renderMapHostTime;
+  std::atomic<int64_t> _renderMapGeneration;
+  std::atomic<bool> _renderMapValid;
   std::shared_ptr<LXRealtimeEqualizerProcessor> _realtimeEqualizerProcessor;
   std::shared_ptr<LXRealtimeDynamicsProcessor> _realtimeDynamicsProcessor;
   std::shared_ptr<LXRealtimeConvolutionProcessor> _realtimeConvolutionProcessor;
@@ -4277,6 +4287,11 @@ RCT_EXPORT_MODULE();
     _renderPlaybackGeneration.store(0, std::memory_order_release);
     _pitchPlaybackRate.store(1.0f, std::memory_order_release);
     _renderInFlight.store(0, std::memory_order_release);
+    _anchorFrameAtomic.store(0, std::memory_order_release);
+    _renderMapMediaFrame.store(0, std::memory_order_release);
+    _renderMapHostTime.store(0, std::memory_order_release);
+    _renderMapGeneration.store(-1, std::memory_order_release);
+    _renderMapValid.store(false, std::memory_order_release);
     _lastRealtimeEqualizerEnabled = NO;
     _streamCondition = [[NSCondition alloc] init];
     _decoderQueue = dispatch_queue_create("cn.toside.music.mobile.streamingflac.decoder", DISPATCH_QUEUE_SERIAL);
@@ -4403,6 +4418,52 @@ RCT_EXPORT_MODULE();
   _renderPlaybackGeneration.store(self.playbackGeneration, std::memory_order_release);
 }
 
+// 源节点取走的帧还要穿过下游管线才到耳朵：timePitch（非旁路时）→ dryMixer →
+// soundEffectMixer → mainMixer → outputNode → 硬件呈现。_renderedFrames 在源节点
+// 回调里就计数，不扣这段管线延迟，报出的位置恒比可听位置靠前（逐字提前、seek
+// 落点看着不准，2026-12-14 原型版真机实锤）。延迟全部取系统实测值，不写死常数：
+// 节点 latency（处理延迟）+ outputNode.presentationLatency（呈现延迟，含 IO
+// 缓冲与硬件/蓝牙链路）；presentationLatency 报 0（未知）时退回会话的
+// outputLatency + ioBufferDuration。湿路 reverb 是并行支路、主信号走干路，不计。
+- (double)outputPipelineLatencySecondsLocked {
+  if (self.engine == nil) return 0;
+  double latency = 0;
+  if (self.timePitchNode != nil && !self.timePitchNode.bypass) latency += MAX(0, self.timePitchNode.latency);
+  if (self.dryMixerNode != nil) latency += MAX(0, self.dryMixerNode.latency);
+  if (self.soundEffectMixerNode != nil) latency += MAX(0, self.soundEffectMixerNode.latency);
+  latency += MAX(0, self.engine.mainMixerNode.latency);
+  latency += MAX(0, self.engine.outputNode.latency);
+  double presentationLatency = self.engine.outputNode.presentationLatency;
+  if (presentationLatency > 0) {
+    latency += presentationLatency;
+  } else {
+    AVAudioSession *session = [AVAudioSession sharedInstance];
+    latency += MAX(0, session.outputLatency) + MAX(0, session.ioBufferDuration);
+  }
+  // 防御：异常值（未知路由报出离谱延迟）会把歌词整体拖偏，钳在合理区间。
+  return LXClampDouble(latency, 0, 2.0);
+}
+
+// 1 倍速时旁路 timePitch：不处理就不需要它的算法延迟（相位声码器窗口），
+// 管线只剩呈现延迟，位置补偿也更可信。变速时解除旁路，其 latency 计入补偿。
+- (void)applyTimePitchRateLocked {
+  if (self.timePitchNode == nil) return;
+  self.timePitchNode.rate = self.currentRate;
+  self.timePitchNode.bypass = fabsf(self.currentRate - 1.0f) < 0.001f;
+}
+
+// seek/切歌时清下游管线残留：源环清了没用，timePitch/reverb/各 mixer 里还压着
+// 旧位置已取走未出声的帧，不清就会在新落点前先漏出旧声音（落点不准的另一半）。
+// 逐节点 reset 只清节点状态、不停引擎（engine.reset 语义不明确，不用）。
+- (void)flushDownstreamPipelineLocked {
+  [self.timePitchNode reset];
+  [self.reverbNode reset];
+  [self.dryMixerNode reset];
+  [self.wetMixerNode reset];
+  [self.soundEffectMixerNode reset];
+  if (self.engine != nil) [self.engine.mainMixerNode reset];
+}
+
 - (void)resetRealtimeRenderStateLocked {
   // ⚠️ 位置守恒：播放位置 = playbackAnchorFrame + _renderedFrames（见
   // currentPlaybackPositionLocked）。本方法会把 _renderedFrames 清零，若不同时把
@@ -4426,6 +4487,8 @@ RCT_EXPORT_MODULE();
     int64_t completed = self.playbackAnchorFrame + rendered;
     self.completedFrames = completed;
     self.playbackAnchorFrame = completed;
+    _anchorFrameAtomic.store(completed, std::memory_order_release);
+    _renderMapValid.store(false, std::memory_order_release);
     self.lastKnownPosition = MAX(0, (double)completed / self.sampleRate);
   }
   if (_pcmBuffer != nullptr) _pcmBuffer->clear();
@@ -4507,6 +4570,8 @@ RCT_EXPORT_MODULE();
   self.seekInProgress = NO;
   [self updatePlaybackGenerationLocked];
   self.playbackAnchorFrame = 0;
+  _anchorFrameAtomic.store(0, std::memory_order_release);
+  _renderMapValid.store(false, std::memory_order_release);
   _pitchPlaybackRate.store(1.0f, std::memory_order_release);
   [self resetRealtimeRenderStateLocked];
   self.outputFormat = nil;
@@ -4543,7 +4608,7 @@ RCT_EXPORT_MODULE();
 - (void)restorePlaybackOutputLocked {
   if (![self shouldRestorePlaybackOutputLocked]) return;
   self.soundEffectMixerNode.outputVolume = self.currentVolume;
-  if (self.timePitchNode != nil) self.timePitchNode.rate = self.currentRate;
+  [self applyTimePitchRateLocked];
   [self applySoundEffectConfigLocked];
 }
 
@@ -4744,7 +4809,7 @@ RCT_EXPORT_MODULE();
   }
 
   if (self.timePitchNode != nil) {
-    self.timePitchNode.rate = self.currentRate;
+    [self applyTimePitchRateLocked];
     self.timePitchNode.pitch = 0.0f;
   }
 
@@ -4873,11 +4938,36 @@ RCT_EXPORT_MODULE();
   if (self.sampleRate <= 0) return self.lastKnownPosition;
   int64_t renderedFrames = _renderedFrames.load(std::memory_order_acquire);
   // 【55b199a 回退】_renderedFrames 在 AVAudioEngine 输出渲染回调（renderSource-
-  // FramesToBufferList）里累计——它是「已从输出环取走、交给扬声器」的已播帧数，
-  // anchor + rendered 本就是可听位置；当时误判为解码写环计数、再减 queued 造成
-  // 双重扣减，位置滞后一个环深（快进/快退后歌词落后于音频数秒，真机实锤）。
+  // FramesToBufferList）里累计——它是「已从输出环取走」的帧数。注意它不是可听
+  // 位置：取走后还要穿过下游管线（见 outputPipelineLatencySecondsLocked），
+  // 必须扣掉管线延迟才是耳朵听到的位置；当时误减的是 queued（环内未取走的
+  // 解码帧，数秒级），与这里的管线延迟（百毫秒级）是两回事，别混。
   self.completedFrames = self.playbackAnchorFrame + renderedFrames;
-  self.lastKnownPosition = MAX(0, (double)self.completedFrames / self.sampleRate);
+  // 管线延迟是墙钟秒，换算成媒体时间要乘播放倍率（变速时源帧消耗更快）。
+  double latencySeconds = [self outputPipelineLatencySecondsLocked] * MAX(self.currentRate, 0.0f);
+  double framePosition = MAX(0, (double)self.completedFrames / self.sampleRate - latencySeconds);
+  // 照 AE readPosition 抄：sourceTime（正在出声那帧的 PTS）优先，帧计数兜底。
+  // 渲染块 timestamp.mHostTime = 该块第一帧呈现时刻，媒体帧与之配对后按
+  // host 时钟外推，得到可听位置，不再依赖管线延迟估算的准确度。守卫：
+  // 映射代际须与当前播放代际一致、正在出声、hostTime 不陈旧、与帧计数
+  // 估算偏差不离谱（>0.75s 说明时间戳语义异常，退回帧计数，不拖偏歌词）。
+  if (_renderMapValid.load(std::memory_order_acquire) &&
+      _renderMapGeneration.load(std::memory_order_acquire) == self.playbackGeneration &&
+      _sourceRenderingEnabled.load(std::memory_order_acquire) &&
+      self.playbackStarted && !self.manualPause) {
+    uint64_t mapHostTime = _renderMapHostTime.load(std::memory_order_acquire);
+    double elapsed = [AVAudioTime secondsForHostTime:mach_absolute_time()] -
+                     [AVAudioTime secondsForHostTime:mapHostTime];
+    if (mapHostTime > 0 && elapsed > -1.0 && elapsed < 2.0) {
+      double sourcePosition = (double)_renderMapMediaFrame.load(std::memory_order_acquire) / self.sampleRate +
+                              elapsed * MAX(self.currentRate, 0.0f);
+      if (sourcePosition >= 0 && fabs(sourcePosition - framePosition) <= 0.75) {
+        self.lastKnownPosition = sourcePosition;
+        return self.lastKnownPosition;
+      }
+    }
+  }
+  self.lastKnownPosition = framePosition;
   return self.lastKnownPosition;
 }
 
@@ -4985,7 +5075,15 @@ RCT_EXPORT_MODULE();
     }
   }
 
-  _renderedFrames.fetch_add((int64_t)framesRead, std::memory_order_acq_rel);
+  int64_t renderedBefore = _renderedFrames.fetch_add((int64_t)framesRead, std::memory_order_acq_rel);
+  if (framesRead > 0 && timestamp != NULL && (timestamp->mFlags & kAudioTimeStampHostTimeValid)) {
+    _renderMapMediaFrame.store(_anchorFrameAtomic.load(std::memory_order_acquire) + renderedBefore,
+                               std::memory_order_release);
+    _renderMapHostTime.store(timestamp->mHostTime, std::memory_order_release);
+    _renderMapGeneration.store(_renderPlaybackGeneration.load(std::memory_order_acquire),
+                               std::memory_order_release);
+    _renderMapValid.store(true, std::memory_order_release);
+  }
   if (isSilence != NULL) *isSilence = framesRead == 0;
 
   int64_t generation = _renderPlaybackGeneration.load(std::memory_order_acquire);
@@ -5050,7 +5148,7 @@ RCT_EXPORT_MODULE();
     [self.engine connect:self.dryMixerNode to:self.soundEffectMixerNode format:self.outputFormat];
     [self.engine connect:self.wetMixerNode to:self.soundEffectMixerNode format:self.outputFormat];
     [self.engine connect:self.soundEffectMixerNode to:self.engine.mainMixerNode format:self.outputFormat];
-    self.timePitchNode.rate = self.currentRate;
+    [self applyTimePitchRateLocked];
     self.reverbNode.wetDryMix = 100.0f;
     self.dryMixerNode.outputVolume = 1.0f;
     self.wetMixerNode.outputVolume = 0.0f;
@@ -5062,6 +5160,13 @@ RCT_EXPORT_MODULE();
     NSError *error = nil;
     if (![self.engine startAndReturnError:&error]) {
       self.streamError = error ?: LXError(@"streaming_flac_engine", @"Failed to start AVAudioEngine");
+    } else {
+      // 留痕实测管线延迟：逐字/落点再不准时先看这个数，别再猜常数。
+      NSLog(@"###LXStreamingFlac### pipelineLatency=%.1fms timePitchLatency=%.1fms bypass=%d presentation=%.1fms",
+            [self outputPipelineLatencySecondsLocked] * 1000.0,
+            self.timePitchNode.latency * 1000.0,
+            self.timePitchNode.bypass ? 1 : 0,
+            self.engine.outputNode.presentationLatency * 1000.0);
     }
   });
 
@@ -5075,7 +5180,7 @@ RCT_EXPORT_MODULE();
     if (![self.engine startAndReturnError:error]) return NO;
   }
   if (self.soundEffectMixerNode != nil) self.soundEffectMixerNode.outputVolume = self.currentVolume;
-  if (self.timePitchNode != nil) self.timePitchNode.rate = self.currentRate;
+  [self applyTimePitchRateLocked];
   [self applySoundEffectConfigLocked];
   return YES;
 }
@@ -5156,9 +5261,12 @@ RCT_EXPORT_MODULE();
   dispatch_sync(self.renderQueue, ^{
     [self updatePlaybackGenerationLocked];
     [self resetRealtimeRenderStateLocked];
+    [self flushDownstreamPipelineLocked];
     [self rebuildRealtimeProcessorsLocked];
     self.completedFrames = self.seekTargetFrame;
     self.playbackAnchorFrame = self.seekTargetFrame;
+    _anchorFrameAtomic.store(self.seekTargetFrame, std::memory_order_release);
+    _renderMapValid.store(false, std::memory_order_release);
     self.lastKnownPosition = clampedPosition;
     self.playbackStarted = NO;
   });
@@ -5494,9 +5602,12 @@ RCT_REMAP_METHOD(seekTo, seekToStream:(nonnull NSNumber *)position resolver:(RCT
     self.lastKnownPosition = requestedPosition;
     [self updatePlaybackGenerationLocked];
     [self resetRealtimeRenderStateLocked];
+    [self flushDownstreamPipelineLocked];
     [self rebuildRealtimeProcessorsLocked];
     self.completedFrames = self.sampleRate > 0 ? (int64_t)llround(requestedPosition * self.sampleRate) : 0;
     self.playbackAnchorFrame = self.completedFrames;
+    _anchorFrameAtomic.store(self.completedFrames, std::memory_order_release);
+    _renderMapValid.store(false, std::memory_order_release);
     self.playbackStarted = NO;
   });
   if (!seekApplied || self.playbackGeneration != entryGeneration + 1 || ![entryURL isEqualToString:self.currentURL]) {
@@ -5535,7 +5646,7 @@ RCT_REMAP_METHOD(setVolume, setStreamVolume:(nonnull NSNumber *)volume resolver:
 RCT_REMAP_METHOD(setRate, setStreamRate:(nonnull NSNumber *)rate resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
   self.currentRate = MAX([rate floatValue], 0.5f);
   dispatch_sync(self.renderQueue, ^{
-    if (self.timePitchNode != nil) self.timePitchNode.rate = self.currentRate;
+    [self applyTimePitchRateLocked];
   });
   resolve(nil);
 }
