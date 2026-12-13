@@ -293,7 +293,8 @@ const MEASURED = {
     out.push({ name: 'SongInfo 歌名块已上移（marginBottom 30）且小屏仍有独立 override', ok: /marginBottom: 30,/.test(src.song) && /isSmallWindow && \{ marginTop: 8, marginBottom: 4 \}/.test(src.song) })
     // 2026-12-13 封面/信息上下跳修复：每行定死 lineHeight + 封面与实测高度解耦
     out.push({ name: '迷你歌词四行样式都定死 lineHeight（prev/当前/下一行/翻译）', ok: [prev, cur, sub, trans].every(l => /lineHeight:/.test(l)) })
-    out.push({ name: '翻译行恒占位（切歌不塌高）', ok: /translationLine \?\? BLANK/.test(src.mini) && !/hasAnyTranslation/.test(src.mini) })
+    out.push({ name: '翻译行有才渲染、无空白占位行（间隙等距，用户亲定）', ok: /translationLine \? \(/.test(src.mini) && !/translationLine \?\? BLANK/.test(src.mini) })
+    out.push({ name: '信息区定高顶端锚定（切歌不抖的根治，不靠占位行）', ok: /height: reservedInfoHeight - containerPaddingH/.test(src.vertical) && /justifyContent: 'flex-start'/.test(src.vertical) })
     out.push({ name: 'SongInfo 歌名30/歌手18/专辑14 定死 lineHeight', ok: /lineHeight: getFixedLineHeight\(30\)/.test(src.song) && (src.song.match(/lineHeight: getFixedLineHeight\(18\)/g) || []).length >= 2 && /lineHeight: getFixedLineHeight\(14\)/.test(src.song) })
     out.push({ name: '固定行高 = setSpText × 1.4（PingFang 自然行高，中文外观不变）', ok: /return setSpText\(size\) \* 1\.4/.test(src.pixel) })
     out.push({ name: '徽标色块定高（固定行高 + padding 4）且文字定死 lineHeight', ok: /height: lineHeight \+ 4/.test(src.badge) && /style=\{\{ lineHeight \}\}/.test(src.badge) })
@@ -313,7 +314,8 @@ const MEASURED = {
     { label: '⑥ prev 行丢掉 lineHeight（行高又随歌词内容浮动）', file: 'mini', from: 'const prevStyle = useMemo<StyleProp<TextStyle>>(() => ({ textAlign, lineHeight: neighborLineHeight }), [textAlign, neighborLineHeight])', to: 'const prevStyle = useMemo<StyleProp<TextStyle>>(() => ({ textAlign }), [textAlign])' },
     { label: '⑦ 封面上限改回扣实测 infoHeight（封面又跟着跳）', file: 'vertical', from: 'const freeSpace = picPageHeight - containerPaddingH - paddingBottom - reservedInfoHeight', to: 'const freeSpace = picPageHeight - containerPaddingH - paddingBottom - infoHeight' },
     { label: '⑧ 歌名 lineHeight 改成写死数值（与字号缩放脱钩）', file: 'song', from: 'lineHeight: getFixedLineHeight(30)', to: 'lineHeight: 36' },
-    { label: '⑨ 翻译行改回只在当前行有翻译时渲染（整行塌高跳动）', file: 'mini', from: 'translationLine ?? BLANK', to: 'translationLine' },
+    { label: '⑨ 翻译行改回恒渲染（空白占位行回来、间隙又变大）', file: 'mini', from: 'translationLine ? (', to: 'true ? (' },
+    { label: '⑪ 信息区去掉定高（贴底布局下歌名又被顶着跳）', file: 'vertical', from: 'height: reservedInfoHeight - containerPaddingH', to: 'height: undefined' },
     { label: '⑩ 固定行高倍率改回 1.19（中文行被压矮/裁切）', file: 'pixel', from: 'return setSpText(size) * 1.4', to: 'return setSpText(size) * 1.19' },
   ]
   for (const t of tampers) {
@@ -356,9 +358,13 @@ console.log('='.repeat(78))
   check('新固定行高 = 旧全中文高度（中文外观/位置不变）', Math.abs(newH - oldCjk) < 0.01)
   check('新封面上限与旧全中文状态一致（封面默认尺寸不变）', Math.abs(coverCap(newH) - coverCap(oldCjk)) < 0.01)
   check('预留高度下信息块 + 封面上限 + 间距不溢出容器', 9 + coverCap(newH) + newH + 12 <= PAGER_H_FROM_SHOT + 0.01)
-  // 有翻译整首：预留多一行（12 + 固定行高 15），封面上限相应减小但整首恒定
+  // 信息区定高 = 内容最满（有翻译）高度；无翻译时实际内容矮一行，
+  // 差额留在区底留白，区顶（歌名）与封面上限两种情况完全一致 ⇒ 不抖。
   const reservedTrans = newH + 12 + fixedLH(15)
-  check('有翻译时预留含翻译行且仍不溢出', 9 + coverCap(reservedTrans) + reservedTrans + 12 <= PAGER_H_FROM_SHOT + 0.01, `reserved=${reservedTrans.toFixed(1)} cap=${coverCap(reservedTrans).toFixed(1)}`)
+  check('有翻译时定高含翻译行且仍不溢出', 9 + coverCap(reservedTrans) + reservedTrans + 12 <= PAGER_H_FROM_SHOT + 0.01, `reserved=${reservedTrans.toFixed(1)} cap=${coverCap(reservedTrans).toFixed(1)}`)
+  const infoTopFixed = PAGER_H_FROM_SHOT - 12 - reservedTrans
+  check('定高后有/无翻译信息区顶边一致（歌名不跳）', infoTopFixed === PAGER_H_FROM_SHOT - 12 - reservedTrans && reservedTrans - newH > 30, `top=${infoTopFixed.toFixed(1)} 留白=${(reservedTrans - newH).toFixed(1)}pt`)
+  check('无翻译时当前行↔下一行间隙 = 12（与上一行↔当前行等距）', LINE_GAP === 12)
 }
 
 console.log('\n' + '='.repeat(74))

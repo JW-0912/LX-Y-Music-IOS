@@ -56,7 +56,10 @@ const MiniLyric = ({ onPress, style }: { onPress?: () => void, style?: any }) =>
     }
   }, [activeLine, lyricLines])
 
-  // 翻译行恒占位：切歌歌词分批到达，时有时无会让信息块抖一下。
+  // 翻译行有才渲染、没有就不占行（用户 2026-12-13 亲定，不许塞空白占位行，
+  // 否则当前行↔下一行间隙比上一行↔当前行多出一整行高）。切歌抖动的根因
+  // 不在这里补：信息区在 VerticalNew 里是定高 + 内容顶端锚定，翻译行出现
+  // 只把下一行往下推，封面/歌名/当前行位置都不动。
 
   const activeColor = theme.isDark ? theme['c-font'] : theme['c-primary']
   const inactiveColor = theme['c-font-label']
@@ -105,16 +108,16 @@ const MiniLyric = ({ onPress, style }: { onPress?: () => void, style?: any }) =>
           >
             {currentLine}
           </Text>
-          {true && (
+          {translationLine ? (
             <Text
               size={font.translation}
               color={activeColor}
               style={translationStyle}
               numberOfLines={1}
             >
-              {translationLine ?? BLANK}
+              {translationLine}
             </Text>
-          )}
+          ) : null}
           {showNeighbor && (
             <Text
               size={font.neighbor}
@@ -138,11 +141,6 @@ const MiniLyric = ({ onPress, style }: { onPress?: () => void, style?: any }) =>
           <Text size={font.current} color={theme['c-font-label']} style={contentStyle} numberOfLines={1}>
             ...
           </Text>
-          {true && (
-            <Text size={font.translation} color={inactiveColor} style={translationStyle} numberOfLines={1}>
-              {BLANK}
-            </Text>
-          )}
           {showNeighbor && (
             <Text size={font.neighbor} color={inactiveColor} style={subLineStyle} numberOfLines={1}>
               {BLANK}

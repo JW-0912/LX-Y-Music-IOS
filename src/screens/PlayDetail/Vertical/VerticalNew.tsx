@@ -156,14 +156,16 @@ const VerticalNew = memo(({ componentId }: { componentId: string }) => {
   const pageBottomPadding = useMemo(() => ({
     paddingBottom: isSmallWindow ? 0 : PAGE_BOTTOM_PADDING,
   }), [isSmallWindow])
-  // 信息块预留高度：按定版数值逐项算出，与 SongInfo / MiniLyric /
-  // SourceQualityBadge 的实际布局一一对应（改那边字号/行距/间距时须同步这里，
-  // 契约 scripts/sim-playdetail-vertical-layout.js 会校验关键数值）。
-  // 专辑行/翻译行只在整首歌有专辑/有翻译时计入——两者都是整首恒定的，
-  // 不会随播放进度或歌词换行变化。
+  // 信息区定高：按定版数值逐项算出「内容最满时」的高度（专辑行 + 翻译行
+  // 都在），与 SongInfo / MiniLyric / SourceQualityBadge 的实际布局一一
+  // 对应（改那边字号/行距/间距时须同步这里，契约
+  // scripts/sim-playdetail-vertical-layout.js 会校验关键数值）。
+  // 这是切歌抖动的根治点，不靠在歌词行间塞空白占位行：
+  // picPageContainerNew 是 space-between（封面贴顶、信息区贴底），信息区
+  // 若随内容高矮变化，它的顶边（歌名）就被反向顶着上下跳，封面上限也
+  // 跟着变。把信息区高度定死、内容顶端锚定后，翻译行/专辑有无只影响
+  // 区内下方留白，封面尺寸与歌名位置恒定；歌词三行间隙也恢复等距。
   const reservedInfoHeight = useMemo(() => {
-    // 专辑行/翻译行恒预留（无专辑/无翻译也占位，见 SongInfo/MiniLyric）：
-    // 切歌时新歌信息与歌词分批到达，按有无计入会让封面上限连跳两下抖动。
     // SongInfo：marginTop/marginBottom（小屏 override 8/4）+ 歌名 30 + 行距 10
     // + 歌手 18 + 行距 10 + 专辑 14（有才计）+ 徽标行 marginTop 10 + 徽标高
     // （固定行高 + 上下 padding 各 2）。行高统一 getFixedLineHeight(字号)。
@@ -174,7 +176,8 @@ const VerticalNew = memo(({ componentId }: { componentId: string }) => {
       10 + getFixedLineHeight(9) + 4
     // MiniLyric：marginTop 8 + paddingVertical 4×2 + 各行固定行高 + 行距
     // （正常 12 / 小屏 6，挂在间隙下边那一行）。正常三行 16/20/16，
-    // 小屏只显示当前行 17；翻译行 15（小屏 14）整首有翻译才计入。
+    // 小屏只显示当前行 17；翻译行 15（小屏 14）按「有翻译」计入定高，
+    // 无翻译时这段高度留在信息区底部作留白，不进歌词行间。
     const miniLyricHeight = 8 + 4 * 2 + (isSmallWindow
       ? getFixedLineHeight(17) + 6 + getFixedLineHeight(14)
       : getFixedLineHeight(16) + 12 + getFixedLineHeight(20) +
@@ -224,7 +227,10 @@ const VerticalNew = memo(({ componentId }: { componentId: string }) => {
                     reservedInfoHeight），不随信息块实测高度/歌词换行浮动。 */}
                 <Pic componentId={componentId} maxCoverHeight={maxCoverHeight} />
               </View>
-              <View style={[styles.infoContainer, { paddingHorizontal: containerPaddingH, marginTop: containerPaddingH }]}>
+              {/* 定高 + 顶端锚定：高度恒为 reservedInfoHeight（含 marginTop），
+                  内容从顶往下排。翻译行出现/消失只动区内下一行与底部留白，
+                  歌名顶边与封面尺寸都不跳（见 reservedInfoHeight 说明）。 */}
+              <View style={[styles.infoContainer, { paddingHorizontal: containerPaddingH, marginTop: containerPaddingH, height: reservedInfoHeight - containerPaddingH }]}>
                 <SongInfo componentId={componentId} />
                 <MiniLyric
                   onPress={handleSwitchToLyricPage}
@@ -285,6 +291,7 @@ const styles = createStyle({
   infoContainer: {
     flex: 0,
     flexShrink: 0,
+    justifyContent: 'flex-start',
   },
   miniLyricContainerNew: {
     paddingHorizontal: 10,
