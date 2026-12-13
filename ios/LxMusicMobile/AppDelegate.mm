@@ -7,6 +7,7 @@
 #import <React/RCTEventEmitter.h>
 #import <React/RCTLinkingManager.h>
 #import <React/RCTScrollView.h>
+#import <objc/message.h>
 #import <objc/runtime.h>
 #import <ReactNativeNavigation/ReactNativeNavigation.h>
 
