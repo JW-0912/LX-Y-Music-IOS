@@ -4424,7 +4424,7 @@ RCT_EXPORT_MODULE();
 // 落点看着不准，2026-12-14 原型版真机实锤）。延迟全部取系统实测值，不写死常数：
 // 节点 latency（处理延迟）+ outputNode.presentationLatency（呈现延迟，含 IO
 // 缓冲与硬件/蓝牙链路）；presentationLatency 报 0（未知）时退回会话的
-// outputLatency + ioBufferDuration。湿路 reverb 是并行支路、主信号走干路，不计。
+// outputLatency + IOBufferDuration。湿路 reverb 是并行支路、主信号走干路，不计。
 - (double)outputPipelineLatencySecondsLocked {
   if (self.engine == nil) return 0;
   double latency = 0;
@@ -4438,7 +4438,7 @@ RCT_EXPORT_MODULE();
     latency += presentationLatency;
   } else {
     AVAudioSession *session = [AVAudioSession sharedInstance];
-    latency += MAX(0, session.outputLatency) + MAX(0, session.ioBufferDuration);
+    latency += MAX(0, session.outputLatency) + MAX(0, session.IOBufferDuration);
   }
   // 防御：异常值（未知路由报出离谱延迟）会把歌词整体拖偏，钳在合理区间。
   return LXClampDouble(latency, 0, 2.0);

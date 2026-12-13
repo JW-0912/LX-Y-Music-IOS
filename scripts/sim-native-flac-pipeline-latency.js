@@ -11,7 +11,7 @@
  *
  * 修法：位置 = anchor + rendered - 实测管线延迟（节点 latency +
  * outputNode.presentationLatency，报 0 时退回会话 outputLatency +
- * ioBufferDuration）× 倍率；1 倍速旁路 timePitch 去掉其算法延迟；
+ * IOBufferDuration）× 倍率；1 倍速旁路 timePitch 去掉其算法延迟；
  * seek 两条路径（桥侧 seekToStream / 解码侧 applyPendingSeekIfNeeded）
  * 都逐节点 reset 清残留。
  *
@@ -44,8 +44,8 @@ check('管线延迟含 timePitch 节点 latency（非旁路时）',
   /!self\.timePitchNode\.bypass\) latency \+= MAX\(0, self\.timePitchNode\.latency\)/.test(latencyFn))
 check('管线延迟含 outputNode.presentationLatency',
   /self\.engine\.outputNode\.presentationLatency/.test(latencyFn))
-check('presentationLatency 为 0 时退回会话 outputLatency + ioBufferDuration',
-  /session\.outputLatency\) \+ MAX\(0, session\.ioBufferDuration\)/.test(latencyFn))
+check('presentationLatency 为 0 时退回会话 outputLatency + IOBufferDuration',
+  /session\.outputLatency\) \+ MAX\(0, session\.IOBufferDuration\)/.test(latencyFn))
 check('管线延迟钳在合理区间防异常值拖偏歌词',
   /LXClampDouble\(latency, 0, 2\.0\)/.test(latencyFn))
 
