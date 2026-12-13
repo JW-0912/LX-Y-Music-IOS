@@ -88,6 +88,13 @@ final class AetherPlayerModule: RCTEventEmitter {
   private var currentRate: Float = 1.0
   private var lastEmittedState: String?
   private var loadGeneration = 0
+  // 播放意图：openStream(autoplay)/resume 置 true，JS pause/stop/reset、
+  // 遥控 pause、ended/error 清除。切歌（手动/自然下一首）load 后 AE 状态
+  // 偶发落 .paused 且不再自恢复（真机自检 engine=paused/playing=N，用户
+  // 没按暂停、卡片/灵动岛被系统撤下）：意图仍在播而状态 paused 时拉回 play。
+  private var desiredPlaying = false
+  private var pausedRecoveryGeneration = -1
+  private var remoteIntentObserver: NSObjectProtocol?
   private var nowPlayingGeneration = 0
   private var nowPlayingArtworkURL: String?
   private var nowPlayingArtwork: MPMediaItemArtwork?
@@ -100,6 +107,14 @@ final class AetherPlayerModule: RCTEventEmitter {
   override init() {
     super.init()
     AetherPlayerModule.shared = self
+    // 遥控 play/pause 由 AE 会话直接执行、不经 JS：AppDelegate 转发意图，
+    // 否则自愈会把用户遥控暂停又拉回播放。
+    remoteIntentObserver = NotificationCenter.default.addObserver(
+      forName: Notification.Name("LXAetherRemoteIntent"), object: nil, queue: .main
+    ) { [weak self] note in
+      guard let self, let playing = note.userInfo?["playing"] as? Bool else { return }
+      MainActor.assumeIsolated { self.desiredPlaying = playing }
+    }
   }
 
   // AE 侧卡片状态快照：卡片（灵动岛/控制中心/锁屏）在 AE 期间由本模块的会话提供，
@@ -276,6 +291,23 @@ final class AetherPlayerModule: RCTEventEmitter {
     ])
   }
 
+  // 切歌 load 后状态落 paused 的自愈：每代 load 只拉回一次，延迟复核
+  // 避开 load 内部的瞬时 paused；用户暂停（JS/遥控）已清意图，不会误拉。
+  private func recoverPausedAfterLoad() {
+    let generation = loadGeneration
+    guard desiredPlaying, pausedRecoveryGeneration != generation else { return }
+    pausedRecoveryGeneration = generation
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+      guard let self, self.desiredPlaying, self.loadGeneration == generation else { return }
+      MainActor.assumeIsolated {
+        guard let engine = self.engine, case .paused = engine.state else { return }
+        engine.play()
+        engine.claimNowPlaying()
+        self.restageNowPlayingIdentity()
+      }
+    }
+  }
+
   private func handleState(_ state: PlaybackState) {
     switch state {
     case .loading:
@@ -294,6 +326,7 @@ final class AetherPlayerModule: RCTEventEmitter {
       // 控制中心变「未在播放」），而 AppDelegate 手写中心与它抢同一张卡。
       // 每次播放/暂停都把已暂存身份重喂 AE 会话，暂停态也保留卡片。
       MainActor.assumeIsolated { self.engine?.claimNowPlaying(); self.restageNowPlayingIdentity() }
+      if case .paused = state { self.recoverPausedAfterLoad() }
   case .seeking:
       // A seek in flight is NOT buffering. Mapping .seeking to "buffering"
       // made every seek run the full network-buffering cascade on the JS
@@ -305,6 +338,7 @@ final class AetherPlayerModule: RCTEventEmitter {
       // surfaces via $playbackPhase .rebuffering -> "buffering".
       fileLoaded = true
       case .ended:
+      desiredPlaying = false
       fileLoaded = false
       lastEmittedState = nil
       currentState = "stopped"
@@ -317,6 +351,7 @@ final class AetherPlayerModule: RCTEventEmitter {
         "success": true,
       ])
     case .error(let message):
+      desiredPlaying = false
       fileLoaded = false
       lastEmittedState = nil
       currentState = "paused"
@@ -389,6 +424,7 @@ final class AetherPlayerModule: RCTEventEmitter {
       self.currentState = "loading"
       self.currentVolume = volume.floatValue
       self.currentRate = rate.floatValue
+      self.desiredPlaying = autoplay.boolValue
 
       let engine: AetherEngine
       do {
@@ -440,6 +476,7 @@ final class AetherPlayerModule: RCTEventEmitter {
         self.fileLoaded = true
         self.currentRate = rate.floatValue
         engine.setRate(rate.floatValue)
+        if autoplay.boolValue, case .paused = engine.state { engine.play() }
         resolve(nil)
       } catch is CancellationError {
         // Superseded by a newer load() or stop(): not a failure, the
@@ -462,6 +499,7 @@ final class AetherPlayerModule: RCTEventEmitter {
     rejecter reject: @escaping RCTPromiseRejectBlock
   ) {
     Task { @MainActor in
+      self.desiredPlaying = false
       self.engine?.pause()
       resolve(nil)
     }
@@ -479,6 +517,7 @@ final class AetherPlayerModule: RCTEventEmitter {
         resolve(nil)
         return
       }
+      self.desiredPlaying = true
       self.engine?.play()
       resolve(nil)
     }
@@ -492,6 +531,7 @@ final class AetherPlayerModule: RCTEventEmitter {
       // stop() tears the session down to .idle and clears the Now Playing
       // card (api.md). mpv's stop kept the handle; AE has no equivalent —
       // both stop and reset end at stop() here, JS-side state differs.
+      self.desiredPlaying = false
       self.engine?.stop()
       resolve(nil)
     }
@@ -502,6 +542,7 @@ final class AetherPlayerModule: RCTEventEmitter {
     rejecter reject: @escaping RCTPromiseRejectBlock
   ) {
     Task { @MainActor in
+      self.desiredPlaying = false
       self.engine?.stop()
       self.loadGeneration += 1 // invalidate any in-flight load()
       self.fileLoaded = false

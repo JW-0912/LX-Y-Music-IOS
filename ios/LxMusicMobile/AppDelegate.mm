@@ -894,6 +894,12 @@ static MPRemoteCommandHandlerStatus LXHandleRemoteCommandEvent(NSString *command
   if (LXAetherSessionActive &&
       ([command isEqualToString:@"play"] || [command isEqualToString:@"pause"] ||
        [command isEqualToString:@"toggle"])) {
+    // 转发播放意图给 AE 模块：切歌后 paused 自愈靠它区分用户真暂停。
+    BOOL intentPlaying = [command isEqualToString:@"play"] ||
+      ([command isEqualToString:@"toggle"] && !LXNowPlayingEnginePlaying);
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"LXAetherRemoteIntent"
+                                                        object:nil
+                                                      userInfo:@{@"playing": @(intentPlaying)}];
     return MPRemoteCommandHandlerStatusSuccess;
   }
   if ([command isEqualToString:@"play"] || [command isEqualToString:@"toggle"]) {
