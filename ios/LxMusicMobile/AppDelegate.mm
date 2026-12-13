@@ -4428,6 +4428,9 @@ RCT_EXPORT_MODULE();
 // outputLatency + IOBufferDuration。湿路 reverb 是并行支路、主信号走干路，不计。
 - (double)outputPipelineLatencySecondsLocked {
   if (self.engine == nil) return 0;
+  // 只算干路（主信号路径）：sourceNode.outputPresentationLatency 取的是下游
+  // 最大延迟，会把并行湿路 reverb 的处理延迟也算进来，湿路音量为 0 时
+  // 主信号并不走那条路，用最大值会把位置整体拖晚，故不用它、逐节点算干路。
   double latency = 0;
   if (self.timePitchNode != nil && !self.timePitchNode.bypass) latency += MAX(0, self.timePitchNode.latency);
   if (self.dryMixerNode != nil) latency += MAX(0, self.dryMixerNode.latency);
@@ -4956,8 +4959,11 @@ RCT_EXPORT_MODULE();
   double latencySeconds = [self outputPipelineLatencySecondsLocked] * MAX(self.currentRate, 0.0f);
   double framePosition = MAX(0, (double)self.completedFrames / self.sampleRate - latencySeconds);
   // 照 AE readPosition 抄：sourceTime（正在出声那帧的 PTS）优先，帧计数兜底。
-  // 渲染块 timestamp.mHostTime = 该块第一帧呈现时刻，媒体帧与之配对后按
-  // host 时钟外推，得到可听位置，不再依赖管线延迟估算的准确度。守卫：
+  // ⚠️ 渲染块 timestamp.mHostTime 是 HAL 渲染时刻、不是呈现时刻：该块第一帧
+  // 还要穿过下游管线（outputPresentationLatency）才到耳朵。媒体帧与 mHostTime
+  // 配对后，必须先把呈现时刻推迟一个管线延迟再按 host 时钟外推；此前把
+  // mHostTime 当呈现时刻用，位置恒提前一个管线延迟，逐字与整行一起对不上
+  // （2026-12-14 真机实锤，AE 的 sourceTime 本身已是可听 PTS、无此问题）。守卫：
   // 映射代际须与当前播放代际一致、正在出声、hostTime 不陈旧、与帧计数
   // 估算偏差不离谱（>0.75s 说明时间戳语义异常，退回帧计数，不拖偏歌词）。
   if (_renderMapValid.load(std::memory_order_acquire) &&
@@ -4969,7 +4975,7 @@ RCT_EXPORT_MODULE();
                      [AVAudioTime secondsForHostTime:mapHostTime];
     if (mapHostTime > 0 && elapsed > -1.0 && elapsed < 2.0) {
       double sourcePosition = (double)_renderMapMediaFrame.load(std::memory_order_acquire) / self.sampleRate +
-                              elapsed * MAX(self.currentRate, 0.0f);
+                              elapsed * MAX(self.currentRate, 0.0f) - latencySeconds;
       if (sourcePosition >= 0 && fabs(sourcePosition - framePosition) <= 0.75) {
         self.lastKnownPosition = sourcePosition;
         return self.lastKnownPosition;
