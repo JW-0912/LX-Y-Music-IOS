@@ -483,7 +483,7 @@ const List = forwardRef<ListType, ListProps>(
         initialNumToRender={30}
         // iOS 上必须显式设置 scrollEventThrottle，否则滚动事件只在手势结束时
         // 触发一次，VirtualizedList 渲染窗口无法跟随滚动，列表下方一片空白。
-        scrollEventThrottle={16}
+        scrollEventThrottle={8}
         renderItem={renderItem}
         keyExtractor={getkey}
         // listVersion 驱动「原地更新行对象」后的行级刷新；activeIndex 驱动播放态高亮行刷新。

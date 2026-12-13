@@ -50,7 +50,7 @@ const KaraokeLyric = memo(({
     let lastT = -1
     const tick = () => {
       // audioClock 返回秒，歌词时间为毫秒
-      const t = audioClock.getTime() * 1000
+      const t = audioClock.getTimeMs()
       // 逐字时钟与行级时钟绑死：行在引擎时间+偏移到达行时间时亮起，第一个字
       // 必须同一时刻开始扫亮（人声开口那一刻），不能再等一个偏移量。
       let s = getWordState(words, t - lineTime + getLyricOffsetMs())
@@ -63,8 +63,12 @@ const KaraokeLyric = memo(({
         s = prev
       }
       lastT = t
-      // 量化到 2% 步长 + 跨字才更新，过滤掉无视觉差异的逐帧重渲染，降低 Bridge 开销。
-      if (prev.index !== s.index || Math.abs(prev.progress - s.progress) >= 0.02) {
+      // 120FPS 逐字扫亮（2026-12-14 用户亲定）：rAF 在 ProMotion 设备上
+      // 由 CADisplayLink 以 120Hz 驱动（Info.plist 已开
+      // CADisableMinimumFrameDurationOnPhone），每帧都把最新进度送进渲染，
+      // 不再量化步长——旧 2% 量化对长字（1s）把视觉更新压到约 40FPS。
+      // 仅当进度真的没变（暂停/冻结）才跳过，避免无意义重渲染。
+      if (prev.index !== s.index || prev.progress !== s.progress) {
         stateRef.current = s
         setState(s)
       }

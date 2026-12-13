@@ -101,7 +101,7 @@ export const usePhantomScrollGuard = (
     onScrollBeginDrag: handleScrollBeginDrag,
     onLayout: handleLayout,
     onContentSizeChange: handleContentSizeChange,
-    scrollEventThrottle: 16,
+    scrollEventThrottle: 8,
   }), [handleScroll, handleScrollBeginDrag, handleLayout, handleContentSizeChange])
 
   return useMemo(() => ({ props, stop }), [props, stop])

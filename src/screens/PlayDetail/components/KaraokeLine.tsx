@@ -2,17 +2,28 @@ import { memo, useMemo } from 'react'
 
 import Text from '@/components/common/Text'
 
+// 120FPS 逐字扫亮每帧都要混色：颜色字符串解析结果缓存，避免每帧正则+
+// parseFloat 重复解析同一对主题色（帧预算 8.3ms，JS 线程要留给渲染）。
+const rgbCache = new Map<string, { r: number, g: number, b: number, a: number } | null>()
 const parseRgb = (color: string) => {
+  const cached = rgbCache.get(color)
+  if (cached !== undefined) return cached
   const match = /rgba?\(([^)]+)\)/.exec(color)
-  if (!match) return null
-  const parts = match[1].split(',').map(item => item.trim())
-  if (parts.length < 3) return null
-  return {
-    r: parseFloat(parts[0]),
-    g: parseFloat(parts[1]),
-    b: parseFloat(parts[2]),
-    a: parts[3] == null ? 1 : parseFloat(parts[3]),
+  let parsed: { r: number, g: number, b: number, a: number } | null = null
+  if (match) {
+    const parts = match[1].split(',').map(item => item.trim())
+    if (parts.length >= 3) {
+      parsed = {
+        r: parseFloat(parts[0]),
+        g: parseFloat(parts[1]),
+        b: parseFloat(parts[2]),
+        a: parts[3] == null ? 1 : parseFloat(parts[3]),
+      }
+    }
   }
+  if (rgbCache.size > 64) rgbCache.clear()
+  rgbCache.set(color, parsed)
+  return parsed
 }
 
 const blendColor = (from: string, to: string, progress: number) => {

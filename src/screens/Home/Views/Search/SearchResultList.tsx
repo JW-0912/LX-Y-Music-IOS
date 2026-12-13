@@ -183,7 +183,7 @@ export default forwardRef(({ header, searchType, source }: SearchResultListProps
       maxToRenderPerBatch={8}
       removeClippedSubviews={false}
       updateCellsBatchingPeriod={50}
-      scrollEventThrottle={16}
+      scrollEventThrottle={8}
       columnWrapperStyle={isHorizontal ? styles.columnWrapper : undefined}
       onScrollBeginDrag={Keyboard.dismiss}
       onEndReached={() => {

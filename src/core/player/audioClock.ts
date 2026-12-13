@@ -7,7 +7,7 @@
 // 本模块改为「锚点外推」：只在 play/seek/buffering/rate 变化时取一次原生位置
 // （anchorPosition + anchorSystem 单调时钟），之后每帧用
 //   position = anchorPosition + (performance.now() - anchorSystem) * rate
-// 在 JS 线程外推当前位置。每帧（~16ms）即可拿到平滑的音频位置，且不再受 Bridge
+// 在 JS 线程外推当前位置。每帧（120Hz 约 8.3ms）即可拿到平滑的音频位置，且不再受 Bridge
 // 延迟/JS 排队影响。调用方需每隔 ~1s 用原生位置 recalibrate 一次，防止长期漂移。
 class AudioClock {
   private anchorPositionMs = 0
@@ -72,6 +72,13 @@ class AudioClock {
   /** 是否已有有效锚点（起播恢复前为 false）：缓冲冻结策略据此选择锚定基准。 */
   get hasAnchor(): boolean {
     return this.anchorSystemMs > 0
+  }
+
+  /** 当前外推位置（毫秒）：120FPS 逐字/滚动每帧直取，免秒↔毫秒换算。 */
+  getTimeMs(): number {
+    if (this.holding) return this.holdMs
+    if (!this.playing) return this.anchorPositionMs
+    return this.anchorPositionMs + (performance.now() - this.anchorSystemMs) * this.rate
   }
 
   /** 当前外推位置（秒）。holding 时返回固定值，暂停时返回锚点位置。 */

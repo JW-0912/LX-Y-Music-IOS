@@ -700,7 +700,7 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
   }, [line, active, handleScrollToActive])
 
   // 每帧连续平滑滚动循环：歌词页激活且非用户手动滚动时，基于外推时钟精确时间驱动歌词连续上移。
-  // iOS 后台 / 锁屏时 rAF 暂停（歌词停滚无妨）；前台播放每帧（~16ms）定位，消除原来的行级跳变。
+  // iOS 后台 / 锁屏时 rAF 暂停（歌词停滚无妨）；前台播放每帧（120Hz 约 8.3ms）定位，消除原来的行级跳变。
   useEffect(() => {
     if (!active || covered || !appActive) return
     // 从「被覆盖 / 退后台」恢复的首帧：把平滑基准重置为列表真实位置（与「用户暂停
@@ -872,7 +872,7 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
         ref={flatListRef}
         showsVerticalScrollIndicator={false}
         onScroll={handleScroll}
-        scrollEventThrottle={16}
+        scrollEventThrottle={8}
         onScrollBeginDrag={handleScrollBeginDrag}
         onScrollEndDrag={onScrollEndDrag}
         removeClippedSubviews={false}
