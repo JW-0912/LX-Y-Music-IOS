@@ -778,6 +778,10 @@ static BOOL LXAetherSessionActive = NO;
 // ⚠️ 必须在这里（文件前部）声明：看门狗（LXReconcileNowPlayingCardNow）先于
 // LXApplyNowPlayingInfo 定义，ObjC++ 里变量同样不能先用后声明（CI 实证）。
 static double LXNowPlayingLastPublishAtMs = 0;
+// 会话重绑时强制发布一次（绕过 AE 接管期间的常规不写）：自检实证 AE paused
+// 时 center 里 info=8/state=paused/rate=0 都在、最近发布却停在 183s 前，
+// 系统已把卡片/灵动岛撤下而我们从不重发——重绑必须真发，不能空转。
+static BOOL LXNowPlayingForcePublish = NO;
 // —— 媒体卡片自检（设置页「媒体卡片自检」按钮）用的计数器 ——
 // 收到遥控命令的次数：切到控制中心按一下按钮后看它是否 +1 —— 不涨说明系统没把
 // 按键送到 App（系统侧问题），涨了而卡片不动说明是发布/渲染侧。
@@ -1149,6 +1153,10 @@ static void LXReconcileNowPlayingCardNow(void) {
     if ((lxConvergeTick % 5) == 0) {
       LXReassertNowPlayingSession(@"periodic");
     }
+  } else if (LXAetherSessionActive && (lxConvergeTick % 5) == 0) {
+    // AE paused 时系统会撤下卡片/灵动岛（自检：info 在、rate=0、发布停在
+    // 183s 前）。每 15s 重绑一次（激活会话+强制重发暂停卡），把卡片留住。
+    LXReassertNowPlayingSession(@"ae-paused-retain");
   }
 
   MPNowPlayingInfoCenter *center = [MPNowPlayingInfoCenter defaultCenter];
@@ -1189,14 +1197,25 @@ static void LXApplyNowPlayingInfo(void) {
   // （缓存空时写 nil 会把卡片打空、按钮变灰，#59 真机）。
   // 例外自愈：AE 没把卡片发出来（center 为空）而缓存里有完整标题时，
   // 补发一份完整信息——宁可双写同内容，也不能让控制中心一直空卡。
-  if (LXAetherSessionActive) {
+  if (LXAetherSessionActive && !LXNowPlayingForcePublish) {
     BOOL cacheHasTitle = NO;
     @synchronized (LXLyricLock()) {
       id cachedTitle = LXNowPlayingInfoCache[MPMediaItemPropertyTitle];
       cacheHasTitle = [cachedTitle isKindOfClass:[NSString class]] && ((NSString *)cachedTitle).length > 0;
     }
-    if (!cacheHasTitle || [MPNowPlayingInfoCenter defaultCenter].nowPlayingInfo != nil) return;
+    if (!cacheHasTitle) return;
+    // 健康判定不能只看 info 非空：AE 发了 info 但标题空、或引擎在播而
+    // rate=0 时，系统判暂停、灵动岛不显示，旧自愈却因 info 非空永不触发。
+    NSDictionary *centerInfo = [MPNowPlayingInfoCenter defaultCenter].nowPlayingInfo;
+    id centerTitle = centerInfo[MPMediaItemPropertyTitle];
+    BOOL centerHasTitle = [centerTitle isKindOfClass:[NSString class]] && ((NSString *)centerTitle).length > 0;
+    NSNumber *centerRate = [centerInfo[MPNowPlayingInfoPropertyPlaybackRate] isKindOfClass:[NSNumber class]]
+      ? centerInfo[MPNowPlayingInfoPropertyPlaybackRate] : nil;
+    BOOL rateStale = LXNowPlayingEnginePlaying && (centerRate == nil || centerRate.doubleValue <= 0);
+    if (centerHasTitle && !rateStale) return;
+    if (LXNowPlayingEnginePlaying) LXActivateAudioSessionForPlayback();
   }
+  LXNowPlayingForcePublish = NO;
   @synchronized (LXLyricLock()) {
     MPNowPlayingInfoCenter *center = [MPNowPlayingInfoCenter defaultCenter];
     LXNowPlayingLastPublishAtMs = CACurrentMediaTime() * 1000.0;
@@ -1638,6 +1657,7 @@ static void LXReassertNowPlayingSession(NSString *reason) {
   LXBeginReceivingRemoteControlEvents();
   LXReinstallRemoteCommandHandlers();
   LXRefreshNowPlayingElapsedBaselineFromClock();
+  LXNowPlayingForcePublish = YES;
   LXApplyNowPlayingInfo();
   // 重绘翻转（iOS 忽略第三方 playbackState，实际是空操作；保留以兼容旧系统行为）
   LXForceNowPlayingCardRepaint();
@@ -1718,6 +1738,13 @@ static void LXHandleTrackPlayerLifecycleNotification(NSNotification *notificatio
     }
     // loading/buffering：保持上一真值。缓冲不是暂停，把真值打成 NO 会让
     // 看门狗/探针把卡片纠成暂停，恢复出声再纠回，状态来回翻。
+    if (isAether && [engineStateName isEqualToString:@"paused"]) {
+      // 暂停瞬间 AE 会话被系统撤卡：稍等 AE claim/restage 落地后重绑补发
+      // 暂停卡，锁屏/控制中心/灵动岛保留（不再变「未在播放」）。
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (LXAetherSessionActive && !LXNowPlayingEnginePlaying) LXReassertNowPlayingSession(@"ae-paused");
+      });
+    }
     if (LXNowPlayingEnginePlaying && !wasEnginePlaying) {
       // 引擎刚进入播放：立即记一次真值（漂移起点），并在防抖窗口后补一刀 ——
       // 事件驱动比 3s 探针两拍（最坏 ~6s）快得多。典型场景：起播时 JS 的 play 发布
