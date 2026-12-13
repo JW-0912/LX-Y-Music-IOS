@@ -4226,6 +4226,19 @@ RCT_REMAP_METHOD(updateEqualizerConfig, updateEqualizerConfig:(NSDictionary *)co
 @property (nonatomic, assign) BOOL seekRequested;
 @property (nonatomic, assign) BOOL seekInProgress;
 @property (nonatomic, assign) BOOL resumeAfterBuffering; // 缓冲后恢复用低阈值，不再等满起播缓冲
+// 位置时钟看门狗状态（2026-12-14 真机：逐字/整行时而提前时而滞后）：
+// 管线延迟平滑值、上一拍已发布位置及其 host 时刻/代际/倍率、双估算分歧
+// 熔断计数与截止时刻、纠偏日志节流与累计次数。全部只在 renderQueue 内读写
+// （currentPlaybackPositionLocked 的调用方都持 renderQueue），无需原子。
+@property (nonatomic, assign) double watchdogSmoothedLatencySeconds; // <0 = 未初始化
+@property (nonatomic, assign) double watchdogPositionSeconds; // <0 = 无锚点
+@property (nonatomic, assign) double watchdogHostSeconds;
+@property (nonatomic, assign) int64_t watchdogGeneration;
+@property (nonatomic, assign) float watchdogRate;
+@property (nonatomic, assign) NSInteger watchdogSourceBadStreak;
+@property (nonatomic, assign) double watchdogSourceDistrustUntilHostSeconds;
+@property (nonatomic, assign) double watchdogLastLogHostSeconds;
+@property (nonatomic, assign) int64_t watchdogCorrectionCount;
 #if LX_HAS_LIBFLAC
 @property (nonatomic, assign) FLAC__StreamDecoder *decoder;
 #endif
@@ -4253,9 +4266,10 @@ static NSString *LXStreamingFlacDecoderErrorStatusName(FLAC__StreamDecoderErrorS
   // （[AVAudioEngine stop] 不保证已进入的回调已退出 → RT 线程 use-after-free）
   std::atomic<int> _renderInFlight;
   // AE sourceTime 等价物：渲染回调时间戳给出的「媒体帧 ↔ hostTime」映射。
-  // timestamp.mHostTime 是该块第一帧的呈现时刻，位置按它外推才是可听位置
-  // （字幕级 PTS），帧计数扣管线延迟只作兜底（同 AE sourceTime 优先、
-  // currentTime 兜底）。seek/切歌靠 generation 失配作废旧映射。
+  // timestamp.mHostTime 是 HAL 渲染时刻、不是呈现时刻，外推必须再扣管线
+  // 延迟才是可听位置（见 currentPlaybackPositionLocked）；帧计数扣管线延迟
+  // 作兜底（同 AE sourceTime 优先、currentTime 兜底）。seek/切歌靠
+  // generation 失配作废旧映射。
   std::atomic<int64_t> _anchorFrameAtomic;
   std::atomic<int64_t> _renderMapMediaFrame;
   std::atomic<uint64_t> _renderMapHostTime;
@@ -4293,6 +4307,15 @@ RCT_EXPORT_MODULE();
     _renderMapHostTime.store(0, std::memory_order_release);
     _renderMapGeneration.store(-1, std::memory_order_release);
     _renderMapValid.store(false, std::memory_order_release);
+    self.watchdogSmoothedLatencySeconds = -1;
+    self.watchdogPositionSeconds = -1;
+    self.watchdogHostSeconds = 0;
+    self.watchdogGeneration = -1;
+    self.watchdogRate = 1.0f;
+    self.watchdogSourceBadStreak = 0;
+    self.watchdogSourceDistrustUntilHostSeconds = 0;
+    self.watchdogLastLogHostSeconds = 0;
+    self.watchdogCorrectionCount = 0;
     _lastRealtimeEqualizerEnabled = NO;
     _streamCondition = [[NSCondition alloc] init];
     _decoderQueue = dispatch_queue_create("cn.toside.music.mobile.streamingflac.decoder", DISPATCH_QUEUE_SERIAL);
@@ -4948,6 +4971,7 @@ RCT_EXPORT_MODULE();
 
 - (double)currentPlaybackPositionLocked {
   if (self.sampleRate <= 0) return self.lastKnownPosition;
+  double nowHostSeconds = [AVAudioTime secondsForHostTime:mach_absolute_time()];
   int64_t renderedFrames = _renderedFrames.load(std::memory_order_acquire);
   // 【55b199a 回退】_renderedFrames 在 AVAudioEngine 输出渲染回调（renderSource-
   // FramesToBufferList）里累计——它是「已从输出环取走」的帧数。注意它不是可听
@@ -4955,34 +4979,122 @@ RCT_EXPORT_MODULE();
   // 必须扣掉管线延迟才是耳朵听到的位置；当时误减的是 queued（环内未取走的
   // 解码帧，数秒级），与这里的管线延迟（百毫秒级）是两回事，别混。
   self.completedFrames = self.playbackAnchorFrame + renderedFrames;
+  // —— 位置时钟看门狗（2026-12-14 真机：逐字/整行时而提前时而滞后）——
+  // 抖动有三个来源，看门狗逐个盯住：
+  // ① 管线延迟每拍现读现用：presentationLatency 随路由/蓝牙链路状态微抖，
+  //    延迟抖多少、报出位置就反向抖多少。改时间常数 0.35s 的指数平滑；
+  //    跳变 >0.25s 视为路由切换（插拔耳机/切蓝牙），立即接受新值不拖尾。
+  // ② 双估算来回切换：时间戳映射估算与帧计数估算口径不同（映射外推穿过
+  //    静音/欠载间隙会虚涨、帧计数则停住），旧守卫容忍 0.75s 分歧，切换
+  //    瞬间位置一跳就是几百毫秒。改：映射须新鲜（0.35s 内有新渲染块，
+  //    旧映射不再外推穿间隙）、分歧 >0.35s 不采用映射、连续 3 拍分歧
+  //    >0.25s 熔断映射 2s 只用帧计数，分歧收敛 <0.08s 才解除熔断。
+  // ③ 发布位置无单调/限速约束：采样抖动直接变成歌词时钟抖动。改：同代际
+  //    播放中发布位置只许前进，且每拍纠偏量限幅（30ms + 半个采样间隔），
+  //    真实偏差用几拍平滑追回，不许一拍跳变。seek/切歌（代际变化）、
+  //    变速、长间隔（>2s，后台/长暂停）一律重新锚定，不跨断点限速。
+  double rawLatencySeconds = [self outputPipelineLatencySecondsLocked];
+  if (self.watchdogSmoothedLatencySeconds < 0 ||
+      fabs(rawLatencySeconds - self.watchdogSmoothedLatencySeconds) > 0.25) {
+    self.watchdogSmoothedLatencySeconds = rawLatencySeconds;
+  } else if (self.watchdogHostSeconds > 0) {
+    double latencyDt = nowHostSeconds - self.watchdogHostSeconds;
+    if (latencyDt > 0 && latencyDt <= 2.0) {
+      double alpha = 1.0 - exp(-latencyDt / 0.35);
+      self.watchdogSmoothedLatencySeconds +=
+        (rawLatencySeconds - self.watchdogSmoothedLatencySeconds) * alpha;
+    } else {
+      self.watchdogSmoothedLatencySeconds = rawLatencySeconds;
+    }
+  }
   // 管线延迟是墙钟秒，换算成媒体时间要乘播放倍率（变速时源帧消耗更快）。
-  double latencySeconds = [self outputPipelineLatencySecondsLocked] * MAX(self.currentRate, 0.0f);
+  double latencySeconds = self.watchdogSmoothedLatencySeconds * MAX(self.currentRate, 0.0f);
   double framePosition = MAX(0, (double)self.completedFrames / self.sampleRate - latencySeconds);
   // 照 AE readPosition 抄：sourceTime（正在出声那帧的 PTS）优先，帧计数兜底。
   // ⚠️ 渲染块 timestamp.mHostTime 是 HAL 渲染时刻、不是呈现时刻：该块第一帧
-  // 还要穿过下游管线（outputPresentationLatency）才到耳朵。媒体帧与 mHostTime
-  // 配对后，必须先把呈现时刻推迟一个管线延迟再按 host 时钟外推；此前把
-  // mHostTime 当呈现时刻用，位置恒提前一个管线延迟，逐字与整行一起对不上
-  // （2026-12-14 真机实锤，AE 的 sourceTime 本身已是可听 PTS、无此问题）。守卫：
-  // 映射代际须与当前播放代际一致、正在出声、hostTime 不陈旧、与帧计数
-  // 估算偏差不离谱（>0.75s 说明时间戳语义异常，退回帧计数，不拖偏歌词）。
+  // 还要穿过下游管线才到耳朵。媒体帧与 mHostTime 配对后，必须先把呈现时刻
+  // 推迟一个管线延迟再按 host 时钟外推；此前把 mHostTime 当呈现时刻用，
+  // 位置恒提前一个管线延迟，逐字与整行一起对不上（2026-12-14 真机实锤，
+  // AE 的 sourceTime 本身已是可听 PTS、无此问题）。
+  double rawPosition = framePosition;
+  double sourceFrameDiff = 0;
+  BOOL hasSourceCandidate = NO;
   if (_renderMapValid.load(std::memory_order_acquire) &&
       _renderMapGeneration.load(std::memory_order_acquire) == self.playbackGeneration &&
       _sourceRenderingEnabled.load(std::memory_order_acquire) &&
       self.playbackStarted && !self.manualPause) {
     uint64_t mapHostTime = _renderMapHostTime.load(std::memory_order_acquire);
-    double elapsed = [AVAudioTime secondsForHostTime:mach_absolute_time()] -
-                     [AVAudioTime secondsForHostTime:mapHostTime];
-    if (mapHostTime > 0 && elapsed > -1.0 && elapsed < 2.0) {
+    double elapsed = nowHostSeconds - [AVAudioTime secondsForHostTime:mapHostTime];
+    // 新鲜度守卫：渲染块正常每几毫秒一拍，0.35s 没新块说明已欠载/静音，
+    // 旧映射外推只会虚涨穿过间隙、恢复时再 snap 回来（提前→滞后横跳）。
+    if (mapHostTime > 0 && elapsed > -0.05 && elapsed < 0.35) {
       double sourcePosition = (double)_renderMapMediaFrame.load(std::memory_order_acquire) / self.sampleRate +
                               elapsed * MAX(self.currentRate, 0.0f) - latencySeconds;
-      if (sourcePosition >= 0 && fabs(sourcePosition - framePosition) <= 0.75) {
-        self.lastKnownPosition = sourcePosition;
-        return self.lastKnownPosition;
+      if (sourcePosition >= 0) {
+        hasSourceCandidate = YES;
+        sourceFrameDiff = sourcePosition - framePosition;
+        if (fabs(sourceFrameDiff) > 0.25) {
+          self.watchdogSourceBadStreak += 1;
+          if (self.watchdogSourceBadStreak >= 3) {
+            self.watchdogSourceDistrustUntilHostSeconds = nowHostSeconds + 2.0;
+          }
+        } else if (fabs(sourceFrameDiff) < 0.08) {
+          self.watchdogSourceBadStreak = 0;
+          self.watchdogSourceDistrustUntilHostSeconds = 0;
+        }
+        if (fabs(sourceFrameDiff) <= 0.35 &&
+            nowHostSeconds >= self.watchdogSourceDistrustUntilHostSeconds) {
+          rawPosition = sourcePosition;
+        }
       }
     }
   }
-  self.lastKnownPosition = framePosition;
+  BOOL watchdogActive = self.playbackStarted && !self.manualPause &&
+                        _sourceRenderingEnabled.load(std::memory_order_acquire);
+  if (!watchdogActive) {
+    // 暂停/缓冲/未起播：位置本就不该推进，看门狗锚点作废，恢复出声时
+    // 以真实位置重新锚定，绝不拿暂停前的锚点按墙钟外推（会虚涨一截）。
+    self.watchdogPositionSeconds = -1;
+    self.watchdogHostSeconds = nowHostSeconds;
+    self.lastKnownPosition = rawPosition;
+    return self.lastKnownPosition;
+  }
+  double dt = nowHostSeconds - self.watchdogHostSeconds;
+  if (self.watchdogPositionSeconds < 0 ||
+      self.watchdogGeneration != self.playbackGeneration ||
+      fabsf(self.watchdogRate - self.currentRate) > 0.001f ||
+      dt <= 0 || dt > 2.0) {
+    self.watchdogPositionSeconds = rawPosition;
+    self.watchdogHostSeconds = nowHostSeconds;
+    self.watchdogGeneration = self.playbackGeneration;
+    self.watchdogRate = self.currentRate;
+    self.lastKnownPosition = rawPosition;
+    return self.lastKnownPosition;
+  }
+  double expectedPosition = self.watchdogPositionSeconds + dt * MAX(self.currentRate, 0.0f);
+  double errorSeconds = rawPosition - expectedPosition;
+  double maxCorrectionSeconds = 0.03 + dt * 0.5;
+  double correctedPosition = expectedPosition +
+    LXClampDouble(errorSeconds, -maxCorrectionSeconds, maxCorrectionSeconds);
+  // 单调守卫：同代际播放中发布位置永不后退，后退采样只许让它慢一点追。
+  correctedPosition = MAX(correctedPosition, self.watchdogPositionSeconds);
+  if (fabs(errorSeconds) > 0.04) {
+    self.watchdogCorrectionCount += 1;
+    // 纠偏留痕（5s 节流）：真机再对不上先看这行数——raw 与 expected 差
+    // 多少、双估算分歧多少、延迟原值/平滑值各多少，不再凭感觉挪参数。
+    if (nowHostSeconds - self.watchdogLastLogHostSeconds >= 5.0) {
+      self.watchdogLastLogHostSeconds = nowHostSeconds;
+      NSLog(@"###LXStreamingFlac### clockWatchdog corrections=%lld raw=%.3f expected=%.3f errorMs=%.0f sourceFrameDiffMs=%.0f hasSource=%d latencyRawMs=%.0f latencySmoothedMs=%.0f",
+            (long long)self.watchdogCorrectionCount, rawPosition, expectedPosition,
+            errorSeconds * 1000.0, sourceFrameDiff * 1000.0, hasSourceCandidate ? 1 : 0,
+            rawLatencySeconds * 1000.0, self.watchdogSmoothedLatencySeconds * 1000.0);
+    }
+  }
+  self.watchdogPositionSeconds = correctedPosition;
+  self.watchdogHostSeconds = nowHostSeconds;
+  self.watchdogGeneration = self.playbackGeneration;
+  self.watchdogRate = self.currentRate;
+  self.lastKnownPosition = correctedPosition;
   return self.lastKnownPosition;
 }
 
