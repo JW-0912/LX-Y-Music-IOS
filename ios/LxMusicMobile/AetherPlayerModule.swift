@@ -751,16 +751,22 @@ final class AetherPlayerModule: RCTEventEmitter {
     rejecter reject: @escaping RCTPromiseRejectBlock
   ) {
     Task { @MainActor in
-      // 逐行歌词更新每行都带同一 artwork URL 调用本函数。旧逻辑每次都递增
-      // 世代：在途封面下载完成时世代已变、结果被丢弃，下一行又重新下载，
-      // 歌词行间隔短于下载耗时时封面永远下不完（灵动岛/控制中心无封面）。
-      // 只有 URL 真正变化才递增世代；同 URL 已缓存或下载中直接复用。
+      let sameTitle = title == self.nowPlayingTitle
+      // 新曲目没有封面时，不能沿用上一首的 artwork，也必须使上一首
+      // 尚未完成的异步下载失效；否则旧封面可能在新曲目期间覆盖回来。
+      if artwork.isEmpty && !sameTitle {
+        self.nowPlayingGeneration += 1
+        self.nowPlayingArtworkURL = nil
+        self.nowPlayingArtwork = nil
+        self.nowPlayingArtworkLoadingURL = nil
+      }
+      // 逐行歌词更新每行都带同一 artwork URL：只有 URL 真正变化才
+      // 递增世代；同 URL 已缓存或下载中直接复用。
       let artworkChanged = !artwork.isEmpty
         && artwork != self.nowPlayingArtworkURL
         && artwork != self.nowPlayingArtworkLoadingURL
       if artworkChanged { self.nowPlayingGeneration += 1 }
       let generation = self.nowPlayingGeneration
-      let sameTitle = title == self.nowPlayingTitle
       self.nowPlayingTitle = title
       self.nowPlayingArtist = artist
       let engine: AetherEngine

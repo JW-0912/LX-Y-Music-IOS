@@ -921,25 +921,24 @@ static MPRemoteCommandHandlerStatus LXHandleRemoteCommandEvent(NSString *command
         recvCommandCenter.pauseCommand.enabled ? 1 : 0,
         recvCommandCenter.togglePlayPauseCommand.enabled ? 1 : 0,
         recvCommandCenter.nextTrackCommand.enabled ? 1 : 0);
-  // 命令处理完之后补一次卡片重绘：卡片按钮的图标只认「playbackState 反转再转回」这条
-  // 刷新链路（见 LXForceNowPlayingCardRepaint 注释），不补绘的话这次状态变化只能等下一次
-  // 歌词换行才可见 —— 用户看到按钮没变、再按发的还是同一个方向（表现为「按一下没反应，
-  // 要按两下」；用户 2026-10-03 实锤：正常播放时控制中心 / 灵动岛按钮还是没修复）。
-  LXScheduleDeferredNowPlayingCardRepaint();
-  // AE 会话已绑遥控（ownsAudioNowPlaying）：play/pause/toggle 由 AE 直接
-  // 执行并经状态事件同步 JS，这里再投递 JS 会二次翻转。next/previous
-  // AE 不知队列，仍投递 JS。
-  if (LXAetherSessionActive &&
-      ([command isEqualToString:@"play"] || [command isEqualToString:@"pause"] ||
-       [command isEqualToString:@"toggle"])) {
-    // 转发播放意图给 AE 模块：切歌后 paused 自愈靠它区分用户真暂停。
-    BOOL intentPlaying = [command isEqualToString:@"play"] ||
-      ([command isEqualToString:@"toggle"] && !LXNowPlayingEnginePlaying);
-    [[NSNotificationCenter defaultCenter] postNotificationName:@"LXAetherRemoteIntent"
-                                                        object:nil
-                                                      userInfo:@{@"playing": @(intentPlaying)}];
+  // AE 接管时，play/pause/seek/next/previous 都由 AE 自己注册的
+  // MPRemoteCommand handler 执行。AppDelegate 只同步 play/pause 意图，
+  // 不能再把 next/previous 投递给 JS，否则同一物理按键会走两条路；
+  // 也不能在 AE 的 Now Playing 会话上执行 LX 自己的 playbackState 翻转重绘。
+  if (LXAetherSessionActive) {
+    if ([command isEqualToString:@"play"] ||
+        [command isEqualToString:@"pause"] ||
+        [command isEqualToString:@"toggle"]) {
+      BOOL intentPlaying = [command isEqualToString:@"play"] ||
+        ([command isEqualToString:@"toggle"] && !LXNowPlayingEnginePlaying);
+      [[NSNotificationCenter defaultCenter] postNotificationName:@"LXAetherRemoteIntent"
+                                                          object:nil
+                                                        userInfo:@{@"playing": @(intentPlaying)}];
+    }
     return MPRemoteCommandHandlerStatusSuccess;
   }
+  // 非 AE 播放路径仍由 LX 的 Now Playing 发布链负责重绘与命令转发。
+  LXScheduleDeferredNowPlayingCardRepaint();
   if ([command isEqualToString:@"play"] || [command isEqualToString:@"toggle"]) {
     LXActivateAudioSessionForPlayback();
   }
