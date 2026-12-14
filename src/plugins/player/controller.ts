@@ -16,6 +16,7 @@ import { getMpvTrackId, isMpvActive, setMpvPlaybackRate, setMpvPlaybackVolume } 
 import { getNativeFlacTrackId, setNativeFlacRate, setNativeFlacVolume } from './nativeFlac'
 import { initUnifiedPlayerEngine, onUnifiedPlayerEvent } from './engine'
 import { updateMetaData } from './playList'
+import { invalidateFetchOnSound } from '@/core/music/aggregateSource'
 
 let isInitialized = false
 
@@ -166,6 +167,8 @@ export const initUnifiedPlayerController = () => {
             setStatusText(global.i18n.t('player__buffering'))
             break
           case 'playing':
+            // 出声确认后作废在途取链（借 LX-F，每首只作废一次）
+            if (playerState.musicInfo.id) invalidateFetchOnSound(playerState.musicInfo.id)
             clearLoadingTimeout()
             setStatusText('')
             if (event.driver == 'nativeFlac') {

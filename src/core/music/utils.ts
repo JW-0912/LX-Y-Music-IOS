@@ -18,6 +18,18 @@ import { apis } from '@/utils/musicSdk/api-source'
 import { log } from '@/utils/log'
 import { state as userApiState } from '@/store/userApi'
 import { setApiSource } from '@/core/apiSource'
+import {
+  clearDeadForMusic,
+  currentFetchGeneration,
+  fetchCancelledError,
+  isAggregateApi,
+  isDeadQuality,
+  isDeadUrl,
+  isFetchCancelled,
+  isFetchGenerationCurrent,
+  markDeadQuality,
+  registerFetchCancel,
+} from './aggregateSource'
 
 const isEnableUserApiLog = () => global.lx.isEnableUserApiLog
 
@@ -594,12 +606,17 @@ export const getOnlineOtherSourceMusicUrl = async({
     const currentQuality = qualities[0]
     userApiLog.info(`[换源播放]   尝试音质: ${currentQuality}`)
 
+    if (isDeadQuality(musicInfo.id, currentApiId(), musicInfo.source, currentQuality)) {
+      userApiLog.info(`[换源播放]   跳过死档 ${currentQuality}（已确认拿不到流，不再重复刷新）`)
+      if (qualities.length > 1) return tryGetMusicUrlWithFallback(qualities.slice(1), info)
+      throw new Error('dead quality')
+    }
     let reqPromise
     try {
-      reqPromise = musicSdk[musicInfo.source].getMusicUrl(
+      reqPromise = withFetchCancel(musicSdk[musicInfo.source].getMusicUrl(
         toOldMusicInfo(musicInfo),
         currentQuality,
-      ).promise
+      ))
     } catch (err: any) {
       userApiLog.error(`[换源播放]   API调用失败: ${err?.message || err}`)
       reqPromise = Promise.reject(err)
@@ -607,16 +624,19 @@ export const getOnlineOtherSourceMusicUrl = async({
 
     return reqPromise
       .then((result: { url: string, type: LX.Quality }) => {
+        if (isDeadUrl(musicInfo.id, result.url)) throw new Error('dead url')
         userApiLog.info('[换源播放]   请求成功，获取到播放地址')
         userApiLog.info(`[换源播放]   播放地址长度: ${result.url.length} 字符`)
         userApiLog.info(`[换源播放]   实际音质: ${result.type}`)
         return result
       })
       .catch(async(err: any) => {
+        if (isFetchCancelled(err)) throw err
         if (err.message == requestMsg.tooManyRequests) {
           userApiLog.error('[换源播放]   请求失败 - 请求过于频繁')
           throw err
         }
+        markDeadQuality(musicInfo.id, currentApiId(), musicInfo.source, currentQuality)
         userApiLog.error(`[换源播放]   音质 ${currentQuality} 请求失败: ${err?.message || err}`)
 
         if (qualities.length > 1) {
@@ -673,6 +693,18 @@ const isSourceCooling = (id: string): boolean => (sourceHealthMap.get(id)?.coolU
 
 
 const currentApiName = () => userApiState.list.find(api => api.id === settingState.setting['common.apiSource'])?.name ?? '自定义音源'
+const currentApiId = () => settingState.setting['common.apiSource']
+
+// 取链请求登记真取消：切歌/出声作废时脚本请求直接 reject，不等它自己超时。
+// 返回的 promise 仍是原请求，取消走 canceleFn（userApi 侧已接 reject）。
+const withFetchCancel = async(req: { promise: Promise<any>, canceleFn?: () => void }): Promise<any> => {
+  const unregister = registerFetchCancel(() => { req.canceleFn?.() })
+  try {
+    return await req.promise
+  } finally {
+    unregister()
+  }
+}
 
 export const getUserDefinedSourceList = (
   excludeSourceId?: string,
@@ -743,17 +775,20 @@ export const tryUserDefinedSourceToggle = async({
       setApiSource(source.id)
       if (!(await global.lx.apiInitPromise[0])) continue
       for (const q of qualities) {
+        if (isDeadQuality(musicInfo.id, source.id, musicInfo.source, q)) continue
         try {
           const result: { url: string, type: LX.Quality } = await Promise.race([
-            musicSdk[musicInfo.source].getMusicUrl(toOldMusicInfo(musicInfo), q).promise,
+            withFetchCancel(musicSdk[musicInfo.source].getMusicUrl(toOldMusicInfo(musicInfo), q)),
             new Promise((_resolve, reject) => setTimeout(() => { reject(new Error('toggle plugin timeout')) }, perPluginTimeout)),
           ])
-          if (result?.url) {
+          if (result?.url && !isDeadUrl(musicInfo.id, result.url)) {
             playerActions.setFetchSourceText(fetchMusicId ?? musicInfo.id, `${musicInfo.source} 平台 · ${source.name} · ${result.type ?? q}`)
             return { url: upgradeWyHttps(result.url), musicInfo, quality: result.type ?? q, isFromCache: false, verified: false, apiSourceName: source.name }
           }
         } catch (err: any) {
+          if (isFetchCancelled(err)) throw err
           if (err?.message == requestMsg.tooManyRequests) throw err
+          markDeadQuality(musicInfo.id, source.id, musicInfo.source, q)
         }
       }
     }
@@ -852,12 +887,17 @@ export const handleGetOnlineMusicUrl = async({
 
     const oldMusicInfo = toOldMusicInfo(info)
 
+    if (isDeadQuality(info.id, currentApiId(), info.source, currentQuality)) {
+      userApiLog.info(`[在线播放]   跳过死档 ${currentQuality}（已确认拿不到流，不再重复刷新）`)
+      if (qualities.length > 1) return tryGetMusicUrlWithFallback(qualities.slice(1), info)
+      throw new Error('dead quality')
+    }
     let reqPromise
     try {
-      reqPromise = musicSdk[info.source].getMusicUrl(
+      reqPromise = withFetchCancel(musicSdk[info.source].getMusicUrl(
         oldMusicInfo,
         currentQuality,
-      ).promise
+      ))
     } catch (err: any) {
       reqPromise = Promise.reject(err)
     }
@@ -867,12 +907,18 @@ export const handleGetOnlineMusicUrl = async({
         if (!result.url || result.url.length < 10) {
           userApiLog.warn('[在线播放]   警告: 播放地址可能无效')
         }
+        if (isDeadUrl(info.id, result.url)) {
+          markDeadQuality(info.id, currentApiId(), info.source, currentQuality)
+          throw new Error('dead url')
+        }
         return result
       })
       .catch(async(err: any) => {
+        if (isFetchCancelled(err)) throw err
         if (err.message == requestMsg.tooManyRequests) {
           throw err
         }
+        markDeadQuality(info.id, currentApiId(), info.source, currentQuality)
         userApiLog.error(`[在线播放]   音质 ${currentQuality} 请求失败: ${err?.message || err}`)
 
         if (qualities.length > 1) {
@@ -893,6 +939,17 @@ export const handleGetOnlineMusicUrl = async({
   const fallbackQualities = atLeast320k(startIndex >= 0
     ? sortedQualities.slice(startIndex)
     : sortedQualities)
+
+  // 聚合专用链（借 LX-F）：当前脚本是聚合时走专用链——降音质（直取逐档
+  // 降到 320k）→ 换平台（跨平台逐平台降档）→ 换脚本（播放失败策略里
+  // tryUserDefinedSourceToggle）→ 下一首兜底（setMusicUrl 失败跳下一首），
+  // 链走完不回落普通策略（不做普通重试/延迟重试）。普通脚本顺序不变。
+  const fetchGeneration = currentFetchGeneration()
+  const aggregate = await isAggregateApi(currentApiId()).catch(() => false)
+  if (aggregate) userApiLog.info('[在线播放] 聚合脚本，走聚合专用链')
+  const assertFetchCurrent = () => {
+    if (!isFetchGenerationCurrent(fetchGeneration)) throw fetchCancelledError()
+  }
 
   // 跨平台换源：单音源直取失败 / 并行抢全失败后，先弹换源提示，再按平台
   // 挨个搜其它平台的同名歌曲取链（两处共用）。
@@ -920,6 +977,8 @@ export const handleGetOnlineMusicUrl = async({
           retryedSource: [musicInfo.source, ...failedSourceKeys(musicInfo.id)],
           fetchMusicId: fetchMusicId ?? musicInfo.id,
         }).then((result) => {
+          assertFetchCurrent()
+          clearDeadForMusic(musicInfo.id)
           void saveOtherSourceFromStore(musicInfo.id, [result.musicInfo])
           return result
         })
@@ -933,10 +992,13 @@ export const handleGetOnlineMusicUrl = async({
   // 原作者逻辑：当前插件直取原平台，逐档降到 320k 止；失败跨平台换源逐平台降档。
   return tryGetMusicUrlWithFallback(fallbackQualities)
     .then(({ url, type }) => {
+      assertFetchCurrent()
+      clearDeadForMusic(musicInfo.id)
       playerActions.setFetchSourceText(fetchMusicId ?? musicInfo.id, `${musicInfo.source} 平台 · ${/^user_api/.test(settingState.setting['common.apiSource']) ? currentApiName() : '内置'} · ${type}`)
       return { musicInfo, url: upgradeWyHttps(url), quality: type, isFromCache: false, verified: false }
     })
     .catch(async(err: any) => {
+      if (isFetchCancelled(err)) throw err
       if (!allowToggleSource) {
         throw err
       }

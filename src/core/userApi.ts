@@ -10,6 +10,7 @@ import { destroy, loadScript } from '@/utils/nativeModules/userApi'
 import { log as writeLog } from '@/utils/log'
 import { getAllKeys, removeDataMultiple, saveDataMultiple } from '@/plugins/storage.ts'
 import { storageDataPrefix } from '@/config/constant.ts'
+import { forgetAggregateFlags, warmAggregateFlag } from '@/core/music/aggregateSource'
 
 export const setUserApi = async(apiId: string) => {
   global.lx.qualityList = {}
@@ -35,10 +36,13 @@ export const setUserApiList: (typeof action)['setUserApiList'] = (list) => {
 
 export const importUserApi = async(script: string) => {
   const info = await addUserApi(script)
+  // 聚合识别：导入时识别一次并缓存（正文带「聚合」），之后冷启动跳过
+  void warmAggregateFlag(info.id, script)
   action.addUserApi(info)
 }
 
 export const removeUserApi = async(ids: string[]) => {
+  void forgetAggregateFlags(ids)
   const list = await removeUserApiFromStore(ids)
   action.setUserApiList(list)
 }
@@ -82,6 +86,10 @@ export const overwriteUserApis = async(data: { list: LX.UserApi.UserApiInfo[], s
     }
 
     action.setUserApiList(data.list)
+    // 替换脚本后补识别聚合标记
+    for (const [id, script] of Object.entries(data.scripts ?? {})) {
+      void warmAggregateFlag(id, script)
+    }
   } catch (error: any) {
     log.error('Overwrite user apis failed:', error.message)
     throw error

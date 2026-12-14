@@ -23,6 +23,7 @@ import {
 } from '@/core/player/tempPlayList'
 import { getMusicUrlInfo, getPicPath, getLyricInfo } from '@/core/music'
 import { tryUserDefinedSourceToggle, getTryQualityList } from '@/core/music/utils'
+import { beginFetchGeneration, cancelInFlightFetch, isAggregateApi } from '@/core/music/aggregateSource'
 import { requestMsg } from '@/utils/message'
 import { getRandom } from '@/utils/common'
 import { checkIgnoringBatteryOptimization, checkNotificationPermission, debounceBackgroundTimer } from '@/utils/tools'
@@ -176,9 +177,10 @@ const getMusicPlayUrl = async(musicInfo: LX.Music.MusicInfo | LX.Download.ListIt
       diffCurrentMusicInfo(musicInfo) ||
       err.message == requestMsg.cancelRequest) return null
 
-    if (err.message == requestMsg.tooManyRequests) return delayRetry(musicInfo, isRefresh)
+    const aggregate = await isAggregateApi(settingState.setting['common.apiSource']).catch(() => false)
+    if (err.message == requestMsg.tooManyRequests && !aggregate) return delayRetry(musicInfo, isRefresh)
 
-    if (!isRetryed) return getMusicPlayUrl(musicInfo, isRefresh, true, quality)
+    if (!isRetryed && !aggregate) return getMusicPlayUrl(musicInfo, isRefresh, true, quality)
 
     // 原作者播放失败策略队列（串行）：降音质 → 换平台(已在取链内跨平台) → 换插件 → 跳下一首(setMusicUrl)
     const onlineInfo = ('progress' in musicInfo ? musicInfo.metadata.musicInfo : musicInfo) as LX.Music.MusicInfoOnline
@@ -234,6 +236,10 @@ export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
     if (!gateHoldsThisSong || isGettingUrlIdGateActive()) return
   }
   if (cancelDelayRetry) cancelDelayRetry()
+  // 切歌真取消旧取链（借 LX-F）：旧脚本请求直接 reject、代际作废，
+  // 旧结果不抢占新歌。聚合链走完不回落普通策略，见 aggregateSource。
+  cancelInFlightFetch()
+  beginFetchGeneration()
   // 统一卡片看门狗启动点：取链开始、一旦拉起播放链接马上启动，不等起播
   // 不等切歌。setMusicUrl 是手动切歌/自然下一首/失败重试/缓存命中/刷新
   // 的共同入口，在闸门放行后触发最稳；这里只加触发点，不改取链策略。
