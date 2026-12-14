@@ -153,11 +153,28 @@ const decide = (s) => {
   return { drifts, actions }
 }
 const base = {
-  cacheHasTitle: true, centerTitle: '歌 - 歌手', titleOK: true, cacheArtist: '行', centerArtist: '行',
-  cacheArtwork: true, centerArtwork: true, cacheDuration: 200, centerDuration: 200,
-  cacheElapsed: true, centerElapsed: 10, enginePlaying: true, desiredPlaying: true,
-  internalPaused: false, centerRate: 1, sincePublishMs: 1000, aetherPaused: false,
-  interruption: false, intentPausedMs: 0, nextEnabled: true, prevEnabled: true, skipEnabled: false,
+  cacheHasTitle: true,
+  centerTitle: '歌 - 歌手',
+  titleOK: true,
+  cacheArtist: '行',
+  centerArtist: '行',
+  cacheArtwork: true,
+  centerArtwork: true,
+  cacheDuration: 200,
+  centerDuration: 200,
+  cacheElapsed: true,
+  centerElapsed: 10,
+  enginePlaying: true,
+  desiredPlaying: true,
+  internalPaused: false,
+  centerRate: 1,
+  sincePublishMs: 1000,
+  aetherPaused: false,
+  interruption: false,
+  intentPausedMs: 0,
+  nextEnabled: true,
+  prevEnabled: true,
+  skipEnabled: false,
 }
 const models = [
   ['健康播放不纠', {}, []],
