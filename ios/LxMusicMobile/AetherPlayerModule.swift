@@ -120,7 +120,7 @@ final class FSEqualizedAudioRenderer: NSObject, FSAudioRenderingProtocol {
     context.rebuild()
   }
 
-  func isSupportAudioSpec(_ aSpec: FSAudioSpec) throws -> Bool {
+  func isSupport(_ aSpec: FSAudioSpec!) throws {
     context.channels = max(1, Int(aSpec.channels))
     context.sampleRate = Double(aSpec.freq)
     context.originalCallback = aSpec.callback
@@ -130,7 +130,7 @@ final class FSEqualizedAudioRenderer: NSObject, FSAudioRenderingProtocol {
     retainedContext = retained
     aSpec.callback = eqAudioCallback
     aSpec.userdata = retained.toOpaque()
-    return try inner.isSupportAudioSpec(aSpec)
+    try inner.isSupport(aSpec)
   }
 
   func play() { inner.play() }
