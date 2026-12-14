@@ -97,7 +97,7 @@ final class FSEqualizedAudioRenderer: NSObject, FSAudioRenderingProtocol {
   private var retainedContext: Unmanaged<EQContext>?
 
   override init() {
-    inner = FSAudioRendering.createAudioQueueRendering()
+    inner = FSAudioRendering.createAudioQueue()
     super.init()
     inner.automaticallySetupAudioSession = false
     context.rebuild()
@@ -301,7 +301,7 @@ final class AetherPlayerModule: RCTEventEmitter {
     }
     observe("FSPlayerPlaybackStateDidChangeNotification") { [weak self] _ in
       guard let self, let player = self.player else { return }
-      if player.isPlaying {
+      if player.isPlaying() {
         self.anchor(position: max(0, player.currentPlaybackTime))
         self.emitState("playing")
       } else if self.currentState == "playing" {
@@ -314,7 +314,7 @@ final class AetherPlayerModule: RCTEventEmitter {
       if player.loadState.contains(.stalled) {
         self.emitState("buffering")
       } else if self.currentState == "buffering" {
-        self.emitState(player.isPlaying ? "playing" : "paused", force: true)
+        self.emitState(player.isPlaying() ? "playing" : "paused", force: true)
       }
     }
     observe("FSPlayerAccurateSeekCompleteNotification") { [weak self] _ in
@@ -399,7 +399,7 @@ final class AetherPlayerModule: RCTEventEmitter {
       self.pendingStartPosition = startPosition.doubleValue
       self.emitState("loading", force: true)
 
-      let options = FSOptions.optionsByDefault()
+      let options = FSOptions.byDefault()
       options.automaticallySetupAudioSession = false
       options.setPlayerOptionIntValue(1, forKey: "enable-accurate-seek")
       options.setPlayerOptionIntValue(1500, forKey: "accurate-seek-timeout")
