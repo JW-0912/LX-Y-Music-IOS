@@ -48,6 +48,16 @@ has(swift, /lastKnownPosition = max\(lastKnownPosition, extrapolated\)/,
 has(swift, /let position = audiblePosition\(rawPosition\)/,
   'seek 落地重锚没扣延迟')
 
+has(swift, /noteRendered\(bytes: Int\(length\)\)/, 'PCM样本真值计数不在')
+has(swift, /samplePosition\(\)/, '样本真值位置不在')
+has(swift, /max\(-0\.03, min\(0\.03/, '动态纠偏不限幅')
+has(swift, /enableAccurateSeek\(false\)/, 'seek不是先出声')
+has(swift, /seekGeneration/, 'seek settle代际守卫不在')
+const karaoke = read('src/screens/PlayDetail/components/KaraokeLyric.tsx')
+has(karaoke, /setState\(prev =>/, '整行闪高亮失活没清React state')
+const lyric = read('src/plugins/lyric.ts')
+lacks(lyric, /audioClock\.setAnchor/, '偏移还挪audioClock锚点吃双份')
+
 if (reasons.length) {
   console.error('FAIL sim-fsplayer-startup-buffering')
   reasons.forEach(reason => console.error(` - ${reason}`))

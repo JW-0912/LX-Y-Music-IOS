@@ -3,7 +3,6 @@ import Lyric, { type Lines } from 'lrc-file-parser'
 import { getPosition } from '@/plugins/player'
 import playerState from '@/store/player/state'
 import settingState from '@/store/setting/state'
-import { audioClock } from '@/core/player/audioClock'
 import LxLyricPlayer, { type LxLyricWord } from '@/plugins/lxLyricPlayer'
 export type Line = Lines[number]
 type PlayHook = (line: number, text: string) => void
@@ -41,11 +40,9 @@ export const applyLyricOffset = () => {
   const delta = adjust - appliedAdjustMs
   appliedAdjustMs = adjust
   if (!lrcTools.lrc || delta === 0) return
+  // 偏移两路统一：整行 ticker offset 与逐字 getLyricOffsetMs() 同值，
+  // 不再额外挪 audioClock 锚点（旧写法逐字吃双份、改完没明显变化）。
   ;(lrcTools.lrc as any).offset = getLyricOffsetMs()
-  if (audioClock.hasAnchor && playerState.isPlay) {
-    audioClock.setAnchor(audioClock.getTime() * 1000 + delta,
-      settingState.setting['player.playbackRate'], true)
-  }
   void getPosition().then(p => {
     try { anchorLyric((p ?? playerState.progress.nowPlayTime) * 1000, playerState.isPlay) } catch {}
   })

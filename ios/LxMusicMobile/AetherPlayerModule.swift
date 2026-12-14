@@ -26,6 +26,25 @@ private final class EQContext {
   var gainsDb: [Double] = Array(repeating: 0, count: 10)
   var states: [[BiquadState]] = []
   var coeffs: [[Double]] = []
+  // 动态真值时钟：PCM 回调实际流过的样本帧计数（音频线程写、主线程读，锁保护）。
+  private let clockLock = NSLock()
+  private var renderedFrames: Int64 = 0
+  func noteRendered(bytes: Int) {
+    let frameBytes = max(1, channels * 2)
+    clockLock.lock()
+    renderedFrames += Int64(bytes / frameBytes)
+    clockLock.unlock()
+  }
+  func sampleClock() -> (frames: Int64, rate: Double) {
+    clockLock.lock()
+    defer { clockLock.unlock() }
+    return (renderedFrames, sampleRate)
+  }
+  func resetSampleClock() {
+    clockLock.lock()
+    renderedFrames = 0
+    clockLock.unlock()
+  }
 
   func rebuild() {
     let freqs: [Double] = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
@@ -88,6 +107,7 @@ private func eqAudioCallback(
   guard let userdata, let stream else { return }
   let context = Unmanaged<EQContext>.fromOpaque(userdata).takeUnretainedValue()
   context.originalCallback?(context.originalUserdata, stream, length)
+  context.noteRendered(bytes: Int(length))
   context.process(stream, length: Int(length))
 }
 
@@ -133,9 +153,11 @@ final class FSEqualizedAudioRenderer: NSObject, FSAudioRenderingProtocol {
     try inner.isSupport(aSpec)
   }
 
+  func sampleClock() -> (frames: Int64, rate: Double) { context.sampleClock() }
+  func resetSampleClock() { context.resetSampleClock() }
   func play() { inner.play() }
   func pause() { inner.pause() }
-  func flush() { inner.flush() }
+  func flush() { context.resetSampleClock(); inner.flush() }
   func stop() { inner.stop() }
   func close() { inner.close() }
   func setPlaybackRate(_ playbackRate: Float) { inner.setPlaybackRate(playbackRate) }
@@ -171,6 +193,10 @@ final class AetherPlayerModule: RCTEventEmitter {
   private var pendingLoadResolve: RCTPromiseResolveBlock?
   private var pendingLoadReject: RCTPromiseRejectBlock?
   private var pendingStartPosition: Double = 0
+  private var sampleAnchorFrames: Int64 = -1
+  private var sampleAnchorPosition: Double = 0
+  private var seekGeneration = 0
+  private var accurateRefineDone = true
   private static weak var shared: AetherPlayerModule?
 
   override init() {
@@ -229,6 +255,23 @@ final class AetherPlayerModule: RCTEventEmitter {
     mediaAnchor = position
     wallAnchor = CACurrentMediaTime()
     lastKnownPosition = position
+    if let renderer {
+      sampleAnchorFrames = renderer.sampleClock().frames
+      sampleAnchorPosition = position
+    }
+  }
+
+  // 样本真值位置：锚点媒体位置 + 锚点后实际流过样本时长 - 输出延迟。
+  // 每首歌 FS 估算误差不同，样本计数不随歌变，动态纠偏消每首误差。
+  private func samplePosition() -> Double? {
+    guard let renderer, sampleAnchorFrames >= 0 else { return nil }
+    let clock = renderer.sampleClock()
+    guard clock.rate > 0, clock.frames >= sampleAnchorFrames else { return nil }
+    let elapsed = Double(clock.frames - sampleAnchorFrames) / clock.rate
+    let session = AVAudioSession.sharedInstance()
+    let latency = max(0, session.outputLatency) + max(0, session.ioBufferDuration)
+      + max(0, renderer.get_latency_seconds())
+    return max(0, sampleAnchorPosition + elapsed - latency)
   }
 
   // FS 报的位置是解码侧估算的可听位置，固定延迟估算不随路由变，
@@ -246,11 +289,23 @@ final class AetherPlayerModule: RCTEventEmitter {
     let raw = audiblePosition(player.currentPlaybackTime)
     if currentState == "playing", wallAnchor > 0 {
       let extrapolated = mediaAnchor + (CACurrentMediaTime() - wallAnchor) * Double(currentRate)
+      // 动态纠偏：样本真值与外推差多少，锚点每拍最多挪 30ms 向真值靠，
+      // 只前进不后退，逐字整行同一真值，人声开口整行跳转逐字扫亮。
+      if let truth = samplePosition(), truth.isFinite,
+         abs(truth - extrapolated) <= 0.35 {
+        let correction = max(-0.03, min(0.03, truth - extrapolated))
+        if abs(correction) > 0.001 {
+          mediaAnchor += correction
+          sampleAnchorPosition += correction
+        }
+        let corrected = mediaAnchor + (CACurrentMediaTime() - wallAnchor) * Double(currentRate)
+        lastKnownPosition = max(lastKnownPosition, corrected)
+        return lastKnownPosition
+      }
       if raw.isFinite, raw >= 0, abs(raw - extrapolated) > 0.35 {
         anchor(position: raw)
         return raw
       }
-      // 只前进不后退：外推与锚点抖动不许歌词回跳。
       lastKnownPosition = max(lastKnownPosition, extrapolated)
       return lastKnownPosition
     }
@@ -386,6 +441,27 @@ final class AetherPlayerModule: RCTEventEmitter {
     ])
     pendingSeekResolve?(NSNumber(value: position))
     pendingSeekResolve = nil
+    // 精准微调：先出声落点偏差超 250ms 才精准重跳一次，settle 代际守卫防旧回调。
+    if !accurateRefineDone, abs(position - target) > 0.25, let player {
+      accurateRefineDone = true
+      seekGeneration += 1
+      let seekGen = seekGeneration
+      pendingSeekTarget = target
+      renderer?.resetSampleClock()
+      sampleAnchorFrames = -1
+      player.enableAccurateSeek(true)
+      player.currentPlaybackTime = target
+      let generation = loadGeneration
+      DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+        guard let self, generation == self.loadGeneration,
+              seekGen == self.seekGeneration,
+              self.pendingSeekTarget != nil else { return }
+        self.finishSeek()
+      }
+    } else {
+      accurateRefineDone = true
+      player?.enableAccurateSeek(true)
+    }
   }
 
   @objc func openStream(
@@ -415,7 +491,7 @@ final class AetherPlayerModule: RCTEventEmitter {
       let options = FSOptions.byDefault()
       options.automaticallySetupAudioSession = false
       options.setPlayerOptionIntValue(1, forKey: "enable-accurate-seek")
-      options.setPlayerOptionIntValue(1500, forKey: "accurate-seek-timeout")
+      options.setPlayerOptionIntValue(600, forKey: "accurate-seek-timeout")
       // 逐项单加修缓冲，只加 probesize 一项：探针压到 256KB，
       // 建项不等 FFmpeg 大默认值探满。FLAC 头部足够定流；
       // 不碰 min-frames/packet-buffering/高水位，预读唤醒保持默认，
@@ -534,13 +610,20 @@ final class AetherPlayerModule: RCTEventEmitter {
         resolve(NSNumber(value: self.lastKnownPosition))
         return
       }
+      self.seekGeneration += 1
+      let seekGen = self.seekGeneration
       self.pendingSeekTarget = position.doubleValue
       self.pendingSeekResolve = resolve
-      player.enableAccurateSeek(true)
+      self.accurateRefineDone = false
+      self.renderer?.resetSampleClock()
+      self.sampleAnchorFrames = -1
+      // 先出声后精准：首跳关精准快速落点出声，落定后偏差大再精准微调一次。
+      player.enableAccurateSeek(false)
       player.currentPlaybackTime = position.doubleValue
       let generation = self.loadGeneration
       DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
         guard let self, generation == self.loadGeneration,
+              seekGen == self.seekGeneration,
               self.pendingSeekTarget != nil else { return }
         self.finishSeek()
       }

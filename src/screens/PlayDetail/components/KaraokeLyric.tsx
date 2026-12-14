@@ -42,6 +42,8 @@ const KaraokeLyric = memo(({
     // 嵌套 Text 与纯文本的换行断点不同，行高会在切行瞬间突变（抖动 + 居中偏移）。
     if (!isActive) {
       stateRef.current = { index: -1, progress: 0 }
+      // 失活一并清 React state：只清 ref 时再激活首帧复用旧行尾全亮闪一帧。
+      setState(prev => (prev.index === -1 && prev.progress === 0 ? prev : { index: -1, progress: 0 }))
       return
     }
     // 不可见：停掉 rAF 但**保留**当前进度，返回时首帧立即回到正确高亮，不会闪回未播放态。
