@@ -50,7 +50,10 @@ has(swift, /let position = audiblePosition\(rawPosition\)/,
 
 has(swift, /noteRendered\(bytes: Int\(length\)\)/, 'PCM样本真值计数不在')
 has(swift, /samplePosition\(\)/, '样本真值位置不在')
-has(swift, /max\(-0\.03, min\(0\.03/, '动态纠偏不限幅')
+has(swift, /dt \* 0\.04/, '动态纠偏没按时间限速')
+has(swift, /finishSeekSoon/, 'seek完成没代际防闪结算')
+has(swift, /pendingSeekIsRefine/, '精准微调还会重复发seekLanded闪歌词')
+has(swift, /if let pendingSeekTarget \{ return pendingSeekTarget \}/, 'seek在途还报旧位置闪旧行')
 has(swift, /enableAccurateSeek\(false\)/, 'seek不是先出声')
 has(swift, /seekGeneration/, 'seek settle代际守卫不在')
 const karaoke = read('src/screens/PlayDetail/components/KaraokeLyric.tsx')

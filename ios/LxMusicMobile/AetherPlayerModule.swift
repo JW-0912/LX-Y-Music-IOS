@@ -197,6 +197,8 @@ final class AetherPlayerModule: RCTEventEmitter {
   private var sampleAnchorPosition: Double = 0
   private var seekGeneration = 0
   private var accurateRefineDone = true
+  private var pendingSeekIsRefine = false
+  private var lastCorrectionWall: Double = 0
   private static weak var shared: AetherPlayerModule?
 
   override init() {
@@ -268,10 +270,9 @@ final class AetherPlayerModule: RCTEventEmitter {
     let clock = renderer.sampleClock()
     guard clock.rate > 0, clock.frames >= sampleAnchorFrames else { return nil }
     let elapsed = Double(clock.frames - sampleAnchorFrames) / clock.rate
-    let session = AVAudioSession.sharedInstance()
-    let latency = max(0, session.outputLatency) + max(0, session.ioBufferDuration)
-      + max(0, renderer.get_latency_seconds())
-    return max(0, sampleAnchorPosition + elapsed - latency)
+    // 锚点位置已是扣过输出延迟的可听位置，样本增量在稳态与可听推进同速，
+    // 再扣一遍延迟会把真值系统性拉后、纠偏与只前进打架抖动。不再重复扣。
+    return max(0, sampleAnchorPosition + elapsed)
   }
 
   // FS 报的位置是解码侧估算的可听位置，固定延迟估算不随路由变，
@@ -286,6 +287,8 @@ final class AetherPlayerModule: RCTEventEmitter {
 
   private func readPosition() -> Double {
     guard let player else { return lastKnownPosition }
+    // seek 在途只报目标：报旧位置会让歌词闪回旧行（拖进度概率闪歌词）。
+    if let pendingSeekTarget { return pendingSeekTarget }
     let raw = audiblePosition(player.currentPlaybackTime)
     if currentState == "playing", wallAnchor > 0 {
       let extrapolated = mediaAnchor + (CACurrentMediaTime() - wallAnchor) * Double(currentRate)
@@ -293,8 +296,14 @@ final class AetherPlayerModule: RCTEventEmitter {
       // 只前进不后退，逐字整行同一真值，人声开口整行跳转逐字扫亮。
       if let truth = samplePosition(), truth.isFinite,
          abs(truth - extrapolated) <= 0.35 {
-        let correction = max(-0.03, min(0.03, truth - extrapolated))
-        if abs(correction) > 0.001 {
+        // 纠偏按时间限速不按调用次数：调用越频挪得越快是抖动源。
+        // 死区 4ms 内不动，增益 0.35，速率上限 40ms/秒、单拍上限 15ms。
+        let now = CACurrentMediaTime()
+        let dt = lastCorrectionWall > 0 ? now - lastCorrectionWall : 0.25
+        if dt >= 0.05, abs(truth - extrapolated) > 0.004 {
+          lastCorrectionWall = now
+          let cap = min(0.015, max(0.002, dt * 0.04))
+          let correction = max(-cap, min(cap, (truth - extrapolated) * 0.35))
           mediaAnchor += correction
           sampleAnchorPosition += correction
         }
@@ -368,7 +377,10 @@ final class AetherPlayerModule: RCTEventEmitter {
     observe("FSPlayerPlaybackStateDidChangeNotification") { [weak self] _ in
       guard let self, let player = self.player else { return }
       if player.isPlaying() {
-        self.anchor(position: self.audiblePosition(max(0, player.currentPlaybackTime)))
+        // seek 在途的 playing 是旧流状态，不许拿旧位置重锚闪回旧行。
+        if self.pendingSeekTarget == nil {
+          self.anchor(position: self.audiblePosition(max(0, player.currentPlaybackTime)))
+        }
         self.emitState("playing")
       } else if self.currentState == "playing" {
         _ = self.readPosition()
@@ -384,10 +396,10 @@ final class AetherPlayerModule: RCTEventEmitter {
       }
     }
     observe("FSPlayerAccurateSeekCompleteNotification") { [weak self] _ in
-      self?.finishSeek()
+      self?.finishSeekSoon()
     }
     observe("FSPlayerDidSeekCompleteNotification") { [weak self] _ in
-      self?.finishSeek()
+      self?.finishSeekSoon()
     }
     observe("FSPlayerDidFinishNotification") { [weak self] note in
       guard let self else { return }
@@ -421,46 +433,82 @@ final class AetherPlayerModule: RCTEventEmitter {
     }
   }
 
+  // seek 完成通知不带代际：连拖时旧通知会误结新 seek、歌词闪旧行。
+  // 延迟 80ms 结算，期间有新 seek 代际变化即作废旧结算。
+  private func finishSeekSoon() {
+    let seekGen = seekGeneration
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+      guard let self, seekGen == self.seekGeneration else { return }
+      self.finishSeek()
+    }
+  }
+
   private func finishSeek() {
     guard let target = pendingSeekTarget else { return }
+    let isRefine = pendingSeekIsRefine
     pendingSeekTarget = nil
+    pendingSeekIsRefine = false
     let landed = player?.currentPlaybackTime ?? target
     let rawPosition = landed.isFinite && landed >= 0 ? landed : target
     // seek 落地重锚同样扣输出延迟，歌词从可听位置走不提前。
     let position = audiblePosition(rawPosition)
     anchor(position: position)
-    NotificationCenter.default.post(
-      name: Notification.Name("LXCardWatchdogPoke"),
-      object: nil,
-      userInfo: ["reason": "seek-landed"]
-    )
-    sendEvent([
-      "type": "seekLanded",
-      "position": position,
-      "duration": readDuration(),
-    ])
-    pendingSeekResolve?(NSNumber(value: position))
-    pendingSeekResolve = nil
-    // 精准微调：先出声落点偏差超 250ms 才精准重跳一次，settle 代际守卫防旧回调。
-    if !accurateRefineDone, abs(position - target) > 0.25, let player {
+    if !isRefine {
+      NotificationCenter.default.post(
+        name: Notification.Name("LXCardWatchdogPoke"),
+        object: nil,
+        userInfo: ["reason": "seek-landed"]
+      )
+      sendEvent([
+        "type": "seekLanded",
+        "position": position,
+        "duration": readDuration(),
+      ])
+      pendingSeekResolve?(NSNumber(value: position))
+      pendingSeekResolve = nil
+    }
+    // 精准微调延后 settle：先出声听稳 0.9 秒再判偏差，偏差超 350ms
+    // 且落点已缓冲够才微调一次；没缓冲够不微调，避免二次缓冲闪歌词。
+    // 微调落地不发 seekLanded，歌词不重复重锚闪行。
+    guard !accurateRefineDone, !isRefine else {
       accurateRefineDone = true
-      seekGeneration += 1
-      let seekGen = seekGeneration
-      pendingSeekTarget = target
-      renderer?.resetSampleClock()
-      sampleAnchorFrames = -1
+      player?.enableAccurateSeek(true)
+      return
+    }
+    accurateRefineDone = true
+    let seekGen = seekGeneration
+    let generation = loadGeneration
+    let landedWall = CACurrentMediaTime()
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
+      guard let self, generation == self.loadGeneration,
+            seekGen == self.seekGeneration,
+            self.pendingSeekTarget == nil,
+            self.currentState == "playing",
+            let player = self.player else { return }
+      let expected = target + (CACurrentMediaTime() - landedWall) * Double(self.currentRate)
+      guard abs(self.readPosition() - expected) > 0.35 else {
+        player.enableAccurateSeek(true)
+        return
+      }
+      let playable = player.playableDuration
+      if playable.isFinite, playable > 0, playable < target + 1.0 {
+        player.enableAccurateSeek(true)
+        return
+      }
+      self.seekGeneration += 1
+      let refineGen = self.seekGeneration
+      self.pendingSeekTarget = target
+      self.pendingSeekIsRefine = true
+      self.renderer?.resetSampleClock()
+      self.sampleAnchorFrames = -1
       player.enableAccurateSeek(true)
       player.currentPlaybackTime = target
-      let generation = loadGeneration
-      DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+      DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
         guard let self, generation == self.loadGeneration,
-              seekGen == self.seekGeneration,
+              refineGen == self.seekGeneration,
               self.pendingSeekTarget != nil else { return }
         self.finishSeek()
       }
-    } else {
-      accurateRefineDone = true
-      player?.enableAccurateSeek(true)
     }
   }
 
@@ -615,6 +663,7 @@ final class AetherPlayerModule: RCTEventEmitter {
       self.pendingSeekTarget = position.doubleValue
       self.pendingSeekResolve = resolve
       self.accurateRefineDone = false
+      self.pendingSeekIsRefine = false
       self.renderer?.resetSampleClock()
       self.sampleAnchorFrames = -1
       // 先出声后精准：首跳关精准快速落点出声，落定后偏差大再精准微调一次。
