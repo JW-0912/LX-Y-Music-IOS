@@ -38,7 +38,7 @@ import {
 // 此值却一直停在 1000 没跟，逐字扫亮比行翻转晚约 1 秒（录屏逐帧实测：换行
 // 后整行熄灭约 1.0~1.1 秒才开始扫亮），用户体感「人声出来三四个字歌词才亮」。
 // 现 LYRIC_OFFSET_MS=+100，故补偿定 0。以后改行级偏移必须同改此处。
-const getLyricClockCompensationMs = () => 100 - getLyricOffsetMs()
+const getLyricClockCompensationMs = () => -getLyricOffsetMs()
 
 // 对齐上游 usePlaybackPersistence 的保存语义：始终持久化播放位置，
 // time 按开关取值——「记住播放进度」开启存真实进度，关闭存 0（下次从头播）。

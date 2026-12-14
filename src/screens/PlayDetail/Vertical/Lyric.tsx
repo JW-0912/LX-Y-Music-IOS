@@ -824,7 +824,7 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
       // 同值 = 100 - LYRIC_OFFSET_MS）：audioClock 是补偿基准，直接塞原始行
       // 时间会让逐字高亮瞬跳快一个补偿量、再被随后的重锚拽回。
       try { lrcAnchorToTime(line.time, playerState.isPlay) } catch {}
-      try { audioClock.setAnchor(line.time - (100 - getLyricOffsetMs()), settingState.setting['player.playbackRate'], playerState.isPlay) } catch {}
+      try { audioClock.setAnchor(line.time + getLyricOffsetMs(), settingState.setting['player.playbackRate'], playerState.isPlay) } catch {}
       global.app_event.setProgress(line.time / 1000)
     }
     // 用户点击歌词行属于主动跳转：强制让歌词列表立即、无动画地定位到被点行，

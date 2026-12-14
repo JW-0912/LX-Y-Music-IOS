@@ -31,7 +31,7 @@ const wordMapHooks: Array<() => void> = []
 // 逐字歌词时钟（audioClock）的同类补偿在 playProgress 的
 // LYRIC_CLOCK_COMPENSATION_MS，两处需同改。若换引擎/版本后回报的是真实出声
 // 位置，把此值改回 +100 附近再微调。
-export const LYRIC_OFFSET_BASE_MS = 100
+export const LYRIC_OFFSET_BASE_MS = 0
 export const getLyricOffsetMs = () =>
   LYRIC_OFFSET_BASE_MS + (settingState.setting['player.lyricOffset'] ?? 0)
 let appliedAdjustMs = settingState.setting['player.lyricOffset'] ?? 0

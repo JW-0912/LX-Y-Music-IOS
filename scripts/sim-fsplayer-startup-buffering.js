@@ -60,6 +60,12 @@ const karaoke = read('src/screens/PlayDetail/components/KaraokeLyric.tsx')
 has(karaoke, /setState\(prev =>/, '整行闪高亮失活没清React state')
 const lyric = read('src/plugins/lyric.ts')
 lacks(lyric, /audioClock\.setAnchor/, '偏移还挪audioClock锚点吃双份')
+has(lyric, /LYRIC_OFFSET_BASE_MS = 0/, '固定偏移基准没清零')
+const progress = read('src/core/init/player/playProgress.ts')
+has(progress, /getLyricClockCompensationMs = \(\) => -getLyricOffsetMs\(\)/, '逐字补偿还留固定残值')
+lacks(progress, /100 - getLyricOffsetMs/, '逐字补偿还写死100')
+const vertical = read('src/screens/PlayDetail/Vertical/Lyric.tsx')
+lacks(vertical, /100 - getLyricOffsetMs/, '点歌词行补偿还写死100')
 
 if (reasons.length) {
   console.error('FAIL sim-fsplayer-startup-buffering')
