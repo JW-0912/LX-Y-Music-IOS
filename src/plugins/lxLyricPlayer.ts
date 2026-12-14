@@ -98,7 +98,7 @@ export default class LxLyricPlayer {
   curLineNum = 0
   curWordIndex = -1
   maxLine = 0
-  offset = 100
+  offset = 0
   private _performanceTime = 0
   private _startTime = 0
   private _rate = 1
@@ -107,7 +107,7 @@ export default class LxLyricPlayer {
   constructor({
     lyric = '',
     extendedLyrics = [],
-    offset = 100,
+    offset = 0,
     playbackRate = 1,
     onPlay = noop,
     onSetLyric = noop,

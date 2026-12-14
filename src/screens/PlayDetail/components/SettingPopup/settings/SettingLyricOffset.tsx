@@ -81,7 +81,7 @@ export default () => {
         <Text
           style={styles.label}
           color={theme['c-font-label']}
-        >{displayValue > 0 ? `+${displayValue}ms` : `${displayValue}ms`}</Text>
+        >{displayValue > 0 ? `+${(displayValue / 1000).toFixed(2)}秒` : `${(displayValue / 1000).toFixed(2)}秒`}</Text>
         <Slider
           minimumValue={-1000}
           maximumValue={1000}

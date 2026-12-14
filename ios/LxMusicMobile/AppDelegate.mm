@@ -921,22 +921,7 @@ static MPRemoteCommandHandlerStatus LXHandleRemoteCommandEvent(NSString *command
         recvCommandCenter.pauseCommand.enabled ? 1 : 0,
         recvCommandCenter.togglePlayPauseCommand.enabled ? 1 : 0,
         recvCommandCenter.nextTrackCommand.enabled ? 1 : 0);
-  // AE 接管时，play/pause/seek/next/previous 都由 AE 自己注册的
-  // MPRemoteCommand handler 执行。AppDelegate 只同步 play/pause 意图，
-  // 不能再把 next/previous 投递给 JS，否则同一物理按键会走两条路；
-  // 也不能在 AE 的 Now Playing 会话上执行 LX 自己的 playbackState 翻转重绘。
-  if (LXAetherSessionActive) {
-    if ([command isEqualToString:@"play"] ||
-        [command isEqualToString:@"pause"] ||
-        [command isEqualToString:@"toggle"]) {
-      BOOL intentPlaying = [command isEqualToString:@"play"] ||
-        ([command isEqualToString:@"toggle"] && !LXNowPlayingEnginePlaying);
-      [[NSNotificationCenter defaultCenter] postNotificationName:@"LXAetherRemoteIntent"
-                                                          object:nil
-                                                        userInfo:@{@"playing": @(intentPlaying)}];
-    }
-    return MPRemoteCommandHandlerStatusSuccess;
-  }
+  // 单一发布者：遥控全走 LX/JS，AE 不再独占命令。
   // 非 AE 播放路径仍由 LX 的 Now Playing 发布链负责重绘与命令转发。
   LXScheduleDeferredNowPlayingCardRepaint();
   if ([command isEqualToString:@"play"] || [command isEqualToString:@"toggle"]) {
@@ -958,8 +943,6 @@ static MPRemoteCommandHandlerStatus LXHandleRemoteChangePlaybackPositionEvent(MP
     lxSeekInfoCount = LXNowPlayingInfoCache.count;
   }
   NSLog(@"###LXRemote### recv=seek pos=%.2f elapsed=%.2f state=%ld info=%lu", event.positionTime, lxSeekElapsed, (long)LXNowPlayingState, lxSeekInfoCount);
-  // AE 会话自己处理拖进度（seekEvents.landed 同步歌词时钟），JS 再 seek 一次会二次定位
-  if (LXAetherSessionActive) return MPRemoteCommandHandlerStatusSuccess;
   LXPostRemoteCommandNotification(@"seek", @{
     @"position": @(event.positionTime),
   });
@@ -1011,7 +994,6 @@ static void LXReinstallRemoteCommandHandlers(void) {
   }
   // AE 接管期间 removeTarget:nil 会摘掉 AE 会话绑的遥控 target，按钮随即变灰；
   // 只确保 LX 的 next/previous handler 在，不摘任何 target。
-  if (LXAetherSessionActive) return; // AE独占命令，不装LX handler防双投递
   MPRemoteCommandCenter *commandCenter = [MPRemoteCommandCenter sharedCommandCenter];
   [commandCenter.playCommand removeTarget:nil];
   [commandCenter.pauseCommand removeTarget:nil];
@@ -1024,9 +1006,6 @@ static void LXReinstallRemoteCommandHandlers(void) {
 }
 
 static void LXSyncRemoteCommandAvailability(void) {
-  // AE 独占卡片+命令：AppDelegate 再装 handler/改 enabled 会与 AE sink
-  // 抢同一共享中心（双投递、skip/track 冲突、按钮灰）。AE 期间全让。
-  if (LXAetherSessionActive) return;
   LXInstallRemoteCommandHandlers();
 
   MPRemoteCommandCenter *commandCenter = [MPRemoteCommandCenter sharedCommandCenter];
@@ -1489,28 +1468,6 @@ static void LXApplyNowPlayingInfo(void) {
     dispatch_async(dispatch_get_main_queue(), ^{ LXApplyNowPlayingInfo(); });
     return;
   }
-  // AE 接管时卡片主写者是 AE 会话。AppDelegate 常规不写 center
-  // （缓存空时写 nil 会把卡片打空、按钮变灰，#59 真机）。
-  // 例外自愈：AE 没把卡片发出来（center 为空）而缓存里有完整标题时，
-  // 补发一份完整信息——宁可双写同内容，也不能让控制中心一直空卡。
-  if (LXAetherSessionActive && !LXNowPlayingForcePublish) {
-    BOOL cacheHasTitle = NO;
-    @synchronized (LXLyricLock()) {
-      id cachedTitle = LXNowPlayingInfoCache[MPMediaItemPropertyTitle];
-      cacheHasTitle = [cachedTitle isKindOfClass:[NSString class]] && ((NSString *)cachedTitle).length > 0;
-    }
-    if (!cacheHasTitle) return;
-    // 健康判定不能只看 info 非空：AE 发了 info 但标题空、或引擎在播而
-    // rate=0 时，系统判暂停、灵动岛不显示，旧自愈却因 info 非空永不触发。
-    NSDictionary *centerInfo = [MPNowPlayingInfoCenter defaultCenter].nowPlayingInfo;
-    id centerTitle = centerInfo[MPMediaItemPropertyTitle];
-    BOOL centerHasTitle = [centerTitle isKindOfClass:[NSString class]] && ((NSString *)centerTitle).length > 0;
-    NSNumber *centerRate = [centerInfo[MPNowPlayingInfoPropertyPlaybackRate] isKindOfClass:[NSNumber class]]
-      ? centerInfo[MPNowPlayingInfoPropertyPlaybackRate] : nil;
-    BOOL rateStale = LXNowPlayingEnginePlaying && (centerRate == nil || centerRate.doubleValue <= 0);
-    if (centerHasTitle && !rateStale) return;
-    if (LXNowPlayingEnginePlaying) LXActivateAudioSessionForPlayback();
-  }
   LXNowPlayingForcePublish = NO;
   @synchronized (LXLyricLock()) {
     MPNowPlayingInfoCenter *center = [MPNowPlayingInfoCenter defaultCenter];
@@ -1612,7 +1569,6 @@ static void LXApplyNowPlayingArtwork(UIImage *image, NSUInteger requestId) {
       dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         // 还没翻转就换代：本次翻转作废，直接交给新任务（此时卡片仍是真实态，安全）
         if (requestId != LXNowPlayingArtworkRequestId) return;
-        if (LXAetherSessionActive) return;
         LXNowPlayingArtworkRepaintFlipUntilMs = CACurrentMediaTime() * 1000.0 + LXNowPlayingArtworkRepaintFlipMs;
         center.playbackState = opposite;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -2805,7 +2761,6 @@ static void LXPerformNowPlayingCardRepaintFlip(void) {
   }
   // 部署目标 iOS 14.0，MPNowPlayingInfoCenter.playbackState 恒可用，无需 @available 守卫
   // 与歌词时钟（专用串行队列）共享同一把锁读缓存：时钟线程可能在写
-  if (LXAetherSessionActive) return; // AE 写者期间不翻 playbackState
   BOOL hasInfo = NO;
   @synchronized (LXLyricLock()) {
     hasInfo = LXNowPlayingInfoCache.count > 0;

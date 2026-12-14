@@ -38,7 +38,7 @@ import {
 // 此值却一直停在 1000 没跟，逐字扫亮比行翻转晚约 1 秒（录屏逐帧实测：换行
 // 后整行熄灭约 1.0~1.1 秒才开始扫亮），用户体感「人声出来三四个字歌词才亮」。
 // 现 LYRIC_OFFSET_MS=+100，故补偿定 0。以后改行级偏移必须同改此处。
-const getLyricClockCompensationMs = () => 100 - getLyricOffsetMs()
+const getLyricClockCompensationMs = () => -getLyricOffsetMs()
 
 // 对齐上游 usePlaybackPersistence 的保存语义：始终持久化播放位置，
 // time 按开关取值——「记住播放进度」开启存真实进度，关闭存 0（下次从头播）。
@@ -193,7 +193,12 @@ export default () => {
         return
       }
 
-      audioClock.setAnchor(position * 1000 - getLyricClockCompensationMs(), settingState.setting['player.playbackRate'], playerState.isPlay)
+      // AE 动态真值：sourceTime 每 100ms 一拍纠偏锚点（限速不硬跳），
+      // 偏差大/无锚点才硬重锚（seek 切歌走 syncFromEngine 硬锚）。
+      const truthMs = position * 1000 - getLyricClockCompensationMs()
+      if (!(isAetherActive() && audioClock.correctToward(truthMs, settingState.setting['player.playbackRate']))) {
+        audioClock.setAnchor(truthMs, settingState.setting['player.playbackRate'], playerState.isPlay)
+      }
       // 回传引擎真实位置：重锚原生歌词/位置时钟（控制中心/灵动岛歌词与进度 UI 同源
       // 校准）。nativeFlac 路径带原生时钟戳精确回放；AVPlayer 路径无原生戳——快照
       // 产生于发起后 stamped.ageMs（往返半程）处，重锚发起时快照年龄 = 已流逝总时长

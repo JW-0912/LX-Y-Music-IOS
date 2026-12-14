@@ -128,8 +128,6 @@ final class AetherPlayerModule: RCTEventEmitter {
         guard self.desiredPlaying, let engine = self.engine,
               case .paused = engine.state else { return }
         engine.play()
-        engine.claimNowPlaying()
-        self.restageNowPlayingIdentity()
       }
     }
   }
@@ -186,25 +184,10 @@ final class AetherPlayerModule: RCTEventEmitter {
     // CI 2026-12-08). This function is @MainActor; both call sites already
     // hop to @MainActor (openStream, setOwnsAudioNowPlaying).
     created.logTag = "lx-y-aether" // AE 7.79.1: `logTag` exists (CI 2026-12-08 only complained about actor isolation, not the property).
-    // 遥控/卡片归 AE 会话：不开 ownsAudioNowPlaying 时 AE 的 AVPlayer
-    // Now Playing 会话照样占卡片，但 remote commands 没绑到该会话，
-    // 锁屏/控制中心按钮灰、状态错（2026-12-13 真机）。必须 load 前设置，
-    // 引擎创建即开。AppDelegate 只写歌词行信息，不再抢遥控。
-    created.ownsAudioNowPlaying = true
-    // 裸 FLAC 走 AE 软件解码宿主（无 AVPlayer 会话），卡片归
-    // ownsSoftwareNowPlaying 管：只开 ownsAudioNowPlaying 时身份暂存了
-    // 却没人发布，控制中心/锁屏一直「未在播放」（真机实证）。
-    // 两条 audioOnly 路径（AVPlayer 宿主 / 软件宿主）都开，load 时
-    // AE 按实际路由选发布者。
-    created.ownsSoftwareNowPlaying = true
-    // 必须注册上下首：不注册 AE 默认显示快退/快进 10 秒（remoteSkipInterval），
-    // 注册后 AE 自动禁用 skip pair、卡片显示上下首。命令经 LXRemoteCommand
-    // 通知投递 JS 队列（next/previous 分支），与 AppDelegate 旧入口同链。
-    created.setNowPlayingTrackCommands(next: {
-      NotificationCenter.default.post(name: Notification.Name("LXRemoteCommand"), object: nil, userInfo: ["command": "next"])
-    }, previous: {
-      NotificationCenter.default.post(name: Notification.Name("LXRemoteCommand"), object: nil, userInfo: ["command": "previous"])
-    })
+    // 单一发布者：卡片与遥控只归 AppDelegate 一处发，AE owns 双关，
+    // 不暂存身份、不注册 track 命令，避免三方抢同一张卡。
+    created.ownsAudioNowPlaying = false
+    created.ownsSoftwareNowPlaying = false
     engine = created
     installSubscriptions(created)
     return created
@@ -328,8 +311,6 @@ final class AetherPlayerModule: RCTEventEmitter {
       MainActor.assumeIsolated {
         guard let engine = self.engine, case .paused = engine.state else { return }
         engine.play()
-        engine.claimNowPlaying()
-        self.restageNowPlayingIdentity()
       }
     }
   }
@@ -351,7 +332,6 @@ final class AetherPlayerModule: RCTEventEmitter {
       // 暂停时 AE 的 AVPlayer Now Playing 会话会被系统撤下（灵动岛直接消失、
       // 控制中心变「未在播放」），而 AppDelegate 手写中心与它抢同一张卡。
       // 每次播放/暂停都把已暂存身份重喂 AE 会话，暂停态也保留卡片。
-      MainActor.assumeIsolated { self.engine?.claimNowPlaying(); self.restageNowPlayingIdentity() }
       if case .paused = state { self.recoverPausedAfterLoad() }
   case .seeking:
       // A seek in flight is NOT buffering. Mapping .seeking to "buffering"
@@ -722,21 +702,15 @@ final class AetherPlayerModule: RCTEventEmitter {
         reject("aether_create_failed", "Failed to create AetherEngine", nil)
         return
       }
-      engine.ownsAudioNowPlaying = enabled.boolValue
+      _ = enabled
+      engine.ownsAudioNowPlaying = false
+      engine.ownsSoftwareNowPlaying = false
       resolve(nil)
     }
   }
 
   @MainActor private func restageNowPlayingIdentity() {
-    guard let engine, !nowPlayingTitle.isEmpty else { return }
-    var info: [String: Any] = [
-      MPMediaItemPropertyTitle: nowPlayingTitle,
-      MPMediaItemPropertyArtist: nowPlayingArtist,
-    ]
-    if let nowPlayingArtwork {
-      info[MPMediaItemPropertyArtwork] = nowPlayingArtwork
-    }
-    engine.setNowPlayingInfo(info)
+    // 单一发布者：身份只缓存供自检，卡片由 AppDelegate 发布。
   }
 
   // Stage the same identity JS writes to MPNowPlayingInfoCenter into AE, so
@@ -751,74 +725,16 @@ final class AetherPlayerModule: RCTEventEmitter {
     rejecter reject: @escaping RCTPromiseRejectBlock
   ) {
     Task { @MainActor in
-      let sameTitle = title == self.nowPlayingTitle
-      // 新曲目没有封面时，不能沿用上一首的 artwork，也必须使上一首
-      // 尚未完成的异步下载失效；否则旧封面可能在新曲目期间覆盖回来。
-      if artwork.isEmpty && !sameTitle {
-        self.nowPlayingGeneration += 1
+      // 单一发布者：只缓存身份供自检，不喂 AE 会话，卡片归 AppDelegate。
+      if artwork.isEmpty && title != self.nowPlayingTitle {
         self.nowPlayingArtworkURL = nil
         self.nowPlayingArtwork = nil
         self.nowPlayingArtworkLoadingURL = nil
       }
-      // 逐行歌词更新每行都带同一 artwork URL：只有 URL 真正变化才
-      // 递增世代；同 URL 已缓存或下载中直接复用。
-      let artworkChanged = !artwork.isEmpty
-        && artwork != self.nowPlayingArtworkURL
-        && artwork != self.nowPlayingArtworkLoadingURL
-      if artworkChanged { self.nowPlayingGeneration += 1 }
-      let generation = self.nowPlayingGeneration
       self.nowPlayingTitle = title
       self.nowPlayingArtist = artist
-      let engine: AetherEngine
-      do {
-        engine = try self.ensureEngine()
-      } catch {
-        reject("AETHER_NOW_PLAYING_FAILED", "setNowPlayingIdentity failed", error)
-        return
-      }
-      var info: [String: Any] = [
-        MPMediaItemPropertyTitle: title,
-        MPMediaItemPropertyArtist: artist,
-      ]
-      if ((artwork.isEmpty && sameTitle) || artwork == self.nowPlayingArtworkURL),
-         let cachedArtwork = self.nowPlayingArtwork {
-        info[MPMediaItemPropertyArtwork] = cachedArtwork
-        engine.setNowPlayingInfo(info)
-        resolve(nil)
-        return
-      }
-      // 新封面未下好前用上一首封面顶着，不发无封面版（否则灵动岛
-      // 先闪系统音频图标、封面到了再换）。下载完成下方自然替换；
-      // 下载失败清在途标记，下一行元数据发布重试，占位多留一会儿。
-      if let placeholder = self.nowPlayingArtwork {
-        info[MPMediaItemPropertyArtwork] = placeholder
-      }
-      engine.setNowPlayingInfo(info)
+      if !artwork.isEmpty { self.nowPlayingArtworkURL = artwork }
       resolve(nil)
-      // 同 URL 下载已在途：等它完成暂存，不要重复下载/取消
-      guard artworkChanged, let artworkURL = URL(string: artwork) else { return }
-      self.nowPlayingArtworkLoadingURL = artwork
-      var request = URLRequest(url: artworkURL)
-      request.setValue(
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        forHTTPHeaderField: "User-Agent"
-      )
-      let downloaded = try? await URLSession.shared.data(for: request)
-      // 下载失败/图片无效：清掉在途标记，下一行歌词更新会重试（旧逻辑失败
-      // 后无任何重试入口，封面整首缺失）
-      guard generation == self.nowPlayingGeneration else { return }
-      self.nowPlayingArtworkLoadingURL = nil
-      guard let (data, _) = downloaded, let image = UIImage(data: data) else { return }
-      let artworkItem = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
-      self.nowPlayingArtworkURL = artwork
-      self.nowPlayingArtwork = artworkItem
-      // 用最新暂存的标题/歌手（下载期间歌词已换行，info 里的是旧行）
-      var updatedInfo: [String: Any] = [
-        MPMediaItemPropertyTitle: self.nowPlayingTitle,
-        MPMediaItemPropertyArtist: self.nowPlayingArtist,
-        MPMediaItemPropertyArtwork: artworkItem,
-      ]
-      engine.setNowPlayingInfo(updatedInfo)
     }
   }
 
@@ -835,14 +751,11 @@ final class AetherPlayerModule: RCTEventEmitter {
     rejecter reject: @escaping RCTPromiseRejectBlock
   ) {
     Task { @MainActor in
-      guard let engine = self.engine else {
-        resolve(nil)
-        return
-      }
+      _ = self.engine
       // UNVERIFIED: exact setNowPlayingInfo parameter type. The docs show
       // a dictionary literal with MPMediaItemProperty* keys; if CI says the
       // parameter is [MPMediaItemProperty: Any] (or similar), convert here.
-      engine.setNowPlayingInfo(info)
+      _ = info
       resolve(nil)
     }
   }
