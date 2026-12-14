@@ -3,12 +3,11 @@
  *
  * FS 原型起播缓冲契约。
  *
- * 背景（真机形态）：同样的 FLAC，LX-FMusic 没开预加载不用缓冲，
- * 咱们 FS 原型开了预载还缓冲。差距在起播门槛：FS 默认视频向参数
- * （packet-buffering 开、min-frames 50000、探针大默认值）、prepared
- * 后等通知回主队列才 play、起播后整首下载立刻抢同一条带宽。
+ * 背景（真机形态）：低门槛参数整组压低后起播一声后静音，
+ * #36 与聚合版两版皆然。参数整组回退 #34 默认先恢复能播，
+ * 缓冲逐项单加真机验，不再整组一起上。
  *
- * 守卫：低门槛 options 逐项在、自动起播条件在、整首下载延后在。
+ * 守卫：低门槛参数逐项不在、自动起播回默认关、整首下载延后在。
  * 取链/逐字/整行/第一歌词页不在本契约改动面。
  *
  * 运行：node scripts/sim-fsplayer-startup-buffering.js
@@ -25,22 +24,17 @@ const swift = read('ios/LxMusicMobile/AetherPlayerModule.swift')
 const player = read('src/plugins/player/aetherPlayer.ts')
 const reasons = []
 const has = (src, re, msg) => { if (!re.test(src)) reasons.push(msg) }
+const lacks = (src, re, msg) => { if (re.test(src)) reasons.push(msg) }
 
-has(swift, /setPlayerOptionIntValue\(0, forKey: "packet-buffering"\)/,
-  'packet-buffering 没关（卡顿后攒够才出声）')
-has(swift, /setPlayerOptionIntValue\(5, forKey: "min-frames"\)/,
-  'min-frames 没压到 5（默认 50000 视频向预读）')
-has(swift, /setPlayerOptionIntValue\(300, forKey: "next-high-water-mark-ms"\)/,
-  'next 高水位没压到 300ms')
-has(swift, /setPlayerOptionIntValue\(1000, forKey: "last-high-water-mark-ms"\)/,
-  'last 高水位没压到 1000ms')
-has(swift, /setPlayerOptionIntValue\(1, forKey: "vn"\)/, '视频轨没关')
-has(swift, /setFormatOptionIntValue\(262144, forKey: "probesize"\)/,
-  'probesize 没压到 256KB（建项探针等满）')
-has(swift, /setFormatOptionIntValue\(500000, forKey: "analyzeduration"\)/,
-  'analyzeduration 没压到 0.5 秒')
-has(swift, /player\.shouldAutoplay = autoplay\.boolValue && startPosition\.doubleValue <= 0/,
-  '无偏移自动起播条件不在（prepared 后等主队列 play）')
+lacks(swift, /"packet-buffering"/, 'packet-buffering 还在改（参数未回退默认）')
+lacks(swift, /"min-frames"/, 'min-frames 还在改（预读停太早一声后静音）')
+lacks(swift, /"next-high-water-mark-ms"/, 'next 高水位还在改（参数未回退默认）')
+lacks(swift, /"last-high-water-mark-ms"/, 'last 高水位还在改（参数未回退默认）')
+lacks(swift, /forKey: "vn"|forKey: "sn"|forKey: "nodisp"/, 'vn/sn/nodisp 还在改（参数未回退默认）')
+lacks(swift, /"probesize"/, 'probesize 还在改（参数未回退默认）')
+lacks(swift, /"analyzeduration"/, 'analyzeduration 还在改（参数未回退默认）')
+has(swift, /player\.shouldAutoplay = false/,
+  '自动起播没回默认关（与 #34 不一致）')
 has(swift, /setPlayerOptionIntValue\(1, forKey: "enable-accurate-seek"\)/,
   '精准 seek 被关了（落点不许退）')
 has(player, /setTimeout\(\(\) => \{\s*\n\s*if \(cacheState == state && currentTrackId == state\.trackId/,
