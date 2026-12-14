@@ -13,12 +13,6 @@ jobs:
       - run: npm run typecheck
       - run: cd ios && pod install --repo-update
       - run:
-          name: Patch AetherEngine for Xcode 26 type-check timeout
-          command: |
-            mkdir -p build
-            xcodebuild -resolvePackageDependencies -workspace ios/LxMusicMobile.xcworkspace -scheme LxMusicMobile -derivedDataPath build/DerivedData -clonedSourcePackagesDirPath build/SourcePackages
-            python3 scripts/patch-aetherengine-xcode26.py build/SourcePackages/checkouts/AetherEngine/Sources/AetherEngine/Diagnostics/PerFrameBenchmark.swift
-      - run:
           name: Build IPA
           command: |
             mkdir -p build
@@ -34,4 +28,4 @@ workflows:
       - build-ios:
           filters:
             branches:
-              only: orig-single
+              only: prototype-fsplayer

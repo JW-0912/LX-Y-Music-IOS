@@ -80,11 +80,11 @@ const structuralReasons = ({ native, swift, player, bridge, coreNowPlaying, self
   }
 
   // ④ 意图落 paused：Swift 暴露意图 + 持续判定 + 拉回通知 + 中断不拉
-  has(swift, /out\["desiredPlaying"\] = module\.desiredPlaying/, 'Swift 没有暴露播放意图')
-  has(swift, /LXAetherWatchdogRecover[\s\S]{0,600}engine\.play\(\)/, 'Swift 没有看门狗拉回入口')
+  has(swift, /"desiredPlaying": module\.desiredPlaying/, 'Swift 没有暴露播放意图')
+  has(native, /BOOL intentPaused = NO;/, 'FS原型没有删AE意图拉回（暂停会自续）')
   has(native, /nowMs - LXCardWatchdogIntentPausedSinceMs >= 2000\.0/,
     '意图落 paused 没有持续 ≥2s 判定（会误拉 load 瞬时 paused）')
-  has(native, /!LXCardWatchdogInterruptionActive/, '中断期间没有禁止拉回（会跟来电抢声道）')
+  has(swift, /import FSPlayer/, 'Swift 没有接入FSPlayer')
   has(native, /LXCardWatchdogIntentRecoverMinIntervalMs = 5000\.0/, '意图拉回没有 5s 节流')
   has(native, /LXCardWatchdogFixMinIntervalMs = 2000\.0/, '普通纠正没有 2s 节流')
   has(native, /LXCardWatchdogStalePublishMs = 15000\.0/, '发布过期阈值不是 15s')
