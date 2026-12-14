@@ -1219,7 +1219,7 @@ static void LXCardWatchdogCheck(NSString *reason) {
     lyricLine = LXNowPlayingCurrentLyricLine;
     cacheHasArtwork = LXNowPlayingInfoCache[MPMediaItemPropertyArtwork] != nil;
     id duration = LXNowPlayingInfoCache[MPMediaItemPropertyPlaybackDuration];
-    if ([duration isKindOfClass:[NSNumber class]]) cacheDuration = duration.doubleValue;
+    if ([duration isKindOfClass:[NSNumber class]]) cacheDuration = [(NSNumber *)duration doubleValue];
     cacheHasElapsed = [LXNowPlayingInfoCache[MPNowPlayingInfoPropertyElapsedPlaybackTime] isKindOfClass:[NSNumber class]];
   }
   BOOL cacheHasTitle = cacheTitle.length > 0;
