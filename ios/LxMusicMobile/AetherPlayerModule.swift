@@ -231,17 +231,28 @@ final class AetherPlayerModule: RCTEventEmitter {
     lastKnownPosition = position
   }
 
+  // FS 报的位置是解码侧估算的可听位置，固定延迟估算不随路由变，
+  // 真机歌词比人声快就是没扣够。锚点入口统一扣系统输出延迟真值
+  // （outputLatency + IOBufferDuration，Mou/LX-F 同读这两项校准），
+  // 逐字逻辑不动，只修位置源。
+  private func audiblePosition(_ raw: Double) -> Double {
+    let session = AVAudioSession.sharedInstance()
+    let latency = max(0, session.outputLatency) + max(0, session.ioBufferDuration)
+    return max(0, raw - latency)
+  }
+
   private func readPosition() -> Double {
     guard let player else { return lastKnownPosition }
-    let raw = player.currentPlaybackTime
+    let raw = audiblePosition(player.currentPlaybackTime)
     if currentState == "playing", wallAnchor > 0 {
       let extrapolated = mediaAnchor + (CACurrentMediaTime() - wallAnchor) * Double(currentRate)
       if raw.isFinite, raw >= 0, abs(raw - extrapolated) > 0.35 {
         anchor(position: raw)
         return raw
       }
-      lastKnownPosition = extrapolated
-      return extrapolated
+      // 只前进不后退：外推与锚点抖动不许歌词回跳。
+      lastKnownPosition = max(lastKnownPosition, extrapolated)
+      return lastKnownPosition
     }
     if raw.isFinite, raw >= 0 {
       anchor(position: raw)
@@ -302,7 +313,7 @@ final class AetherPlayerModule: RCTEventEmitter {
     observe("FSPlayerPlaybackStateDidChangeNotification") { [weak self] _ in
       guard let self, let player = self.player else { return }
       if player.isPlaying() {
-        self.anchor(position: max(0, player.currentPlaybackTime))
+        self.anchor(position: self.audiblePosition(max(0, player.currentPlaybackTime)))
         self.emitState("playing")
       } else if self.currentState == "playing" {
         _ = self.readPosition()
@@ -359,7 +370,9 @@ final class AetherPlayerModule: RCTEventEmitter {
     guard let target = pendingSeekTarget else { return }
     pendingSeekTarget = nil
     let landed = player?.currentPlaybackTime ?? target
-    let position = landed.isFinite && landed >= 0 ? landed : target
+    let rawPosition = landed.isFinite && landed >= 0 ? landed : target
+    // seek 落地重锚同样扣输出延迟，歌词从可听位置走不提前。
+    let position = audiblePosition(rawPosition)
     anchor(position: position)
     NotificationCenter.default.post(
       name: Notification.Name("LXCardWatchdogPoke"),

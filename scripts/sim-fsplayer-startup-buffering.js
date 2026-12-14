@@ -46,6 +46,12 @@ has(swift, /setPlayerOptionIntValue\(1, forKey: "enable-accurate-seek"\)/,
 has(player, /setTimeout\(\(\) => \{\s*\n\s*if \(cacheState == state && currentTrackId == state\.trackId/,
   '整首下载延后自检不在（起播抢带宽）')
 has(player, /\}, 20000\)/, '整首下载延后不是 20 秒')
+has(swift, /session\.outputLatency\) \+ max\(0, session\.ioBufferDuration\)/,
+  '锚点没扣输出延迟真值（歌词比人声快）')
+has(swift, /lastKnownPosition = max\(lastKnownPosition, extrapolated\)/,
+  '位置外推不是只前进（歌词回跳）')
+has(swift, /let position = audiblePosition\(rawPosition\)/,
+  'seek 落地重锚没扣延迟')
 
 if (reasons.length) {
   console.error('FAIL sim-fsplayer-startup-buffering')
