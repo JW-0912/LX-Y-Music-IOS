@@ -41,6 +41,7 @@ interface GlobalData {
   restorePlayInfo: LX.Player.SavedPlayInfo | null
   isScreenKeepAwake: boolean
   isPlayedStop: boolean
+  isBuffering: boolean
   isEnableLog: boolean
   isEnableSyncLog: boolean
   isEnableUserApiLog: boolean

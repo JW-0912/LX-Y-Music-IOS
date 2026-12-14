@@ -416,6 +416,11 @@ final class AetherPlayerModule: RCTEventEmitter {
       options.automaticallySetupAudioSession = false
       options.setPlayerOptionIntValue(1, forKey: "enable-accurate-seek")
       options.setPlayerOptionIntValue(1500, forKey: "accurate-seek-timeout")
+      // 逐项单加修缓冲，只加 probesize 一项：探针压到 256KB，
+      // 建项不等 FFmpeg 大默认值探满。FLAC 头部足够定流；
+      // 不碰 min-frames/packet-buffering/高水位，预读唤醒保持默认，
+      // 避开整组压低时一声后静音的回归。真机验过再加下一项。
+      options.setFormatOptionIntValue(262144, forKey: "probesize")
       var headerLines: [String] = []
       for (key, value) in headers {
         if key.lowercased() == "user-agent" {

@@ -156,17 +156,20 @@ export const initUnifiedPlayerController = () => {
       case 'state':
         switch (event.state) {
           case 'loading':
+            global.lx.isBuffering = true
             if (!global.lx.isPlayedStop && playerState.musicInfo.id) startLoadingTimeout()
             global.app_event.playerLoadstart()
             setStatusText(global.i18n.t('player__loading'))
             break
           case 'buffering':
+            global.lx.isBuffering = true
             if (!global.lx.isPlayedStop && playerState.musicInfo.id) startLoadingTimeout()
             global.app_event.pause()
             global.app_event.playerWaiting()
             setStatusText(global.i18n.t('player__buffering'))
             break
           case 'playing':
+            global.lx.isBuffering = false
             // 出声确认后作废在途取链（借 LX-F，每首只作废一次）
             if (playerState.musicInfo.id) invalidateFetchOnSound(playerState.musicInfo.id)
             clearLoadingTimeout()
@@ -196,6 +199,7 @@ export const initUnifiedPlayerController = () => {
           case 'paused':
           case 'stopped':
           case 'idle':
+            global.lx.isBuffering = false
             clearLoadingTimeout()
             if ((event.driver == 'nativeFlac' || event.driver == 'mpv') && event.state != 'paused') global.lx.playerTrackId = ''
             global.app_event.playerPause()

@@ -31,6 +31,7 @@ global.lx = {
   isScreenKeepAwake: false,
 
   isPlayedStop: false,
+  isBuffering: false,
 
   isEnableLog: true,
   isEnableSyncLog: false,

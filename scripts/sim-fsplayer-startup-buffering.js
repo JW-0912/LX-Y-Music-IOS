@@ -7,7 +7,7 @@
  * #36 与聚合版两版皆然。参数整组回退 #34 默认先恢复能播，
  * 缓冲逐项单加真机验，不再整组一起上。
  *
- * 守卫：低门槛参数逐项不在、自动起播回默认关、整首下载延后在。
+ * 守卫：只单加 probesize 一项，其余低门槛参数逐项不在、自动起播回默认关、整首下载延后在。
  * 取链/逐字/整行/第一歌词页不在本契约改动面。
  *
  * 运行：node scripts/sim-fsplayer-startup-buffering.js
@@ -31,7 +31,8 @@ lacks(swift, /"min-frames"/, 'min-frames 还在改（预读停太早一声后静
 lacks(swift, /"next-high-water-mark-ms"/, 'next 高水位还在改（参数未回退默认）')
 lacks(swift, /"last-high-water-mark-ms"/, 'last 高水位还在改（参数未回退默认）')
 lacks(swift, /forKey: "vn"|forKey: "sn"|forKey: "nodisp"/, 'vn/sn/nodisp 还在改（参数未回退默认）')
-lacks(swift, /"probesize"/, 'probesize 还在改（参数未回退默认）')
+has(swift, /setFormatOptionIntValue\(262144, forKey: "probesize"\)/,
+  'probesize 单加项不在（逐项修缓冲第一项）')
 lacks(swift, /"analyzeduration"/, 'analyzeduration 还在改（参数未回退默认）')
 has(swift, /player\.shouldAutoplay = false/,
   '自动起播没回默认关（与 #34 不一致）')

@@ -3,6 +3,7 @@ import playerState from '@/store/player/state'
 
 import { getListMusicSync } from '@/utils/listManage'
 import { setProgress } from '@/core/player/progress'
+import { getMusicIntervalDuration } from '@/core/player/timeline'
 import { LIST_IDS } from '@/config/constant'
 
 
@@ -123,7 +124,8 @@ export const setPlayMusicInfo = (listId: string | null, musicInfo: LX.Download.L
   playerActions.setPlayMusicInfo(listId, musicInfo, isTempPlay)
   setPlayerMusicInfo(musicInfo)
 
-  setProgress(0, 0)
+  // 切歌第一时间带元数据时长发布进度条，不等引擎回报才显示
+  setProgress(0, getMusicIntervalDuration(musicInfo))
 
   if (musicInfo == null) {
     playerActions.updatePlayIndex(-1, -1)

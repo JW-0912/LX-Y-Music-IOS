@@ -158,7 +158,8 @@ const lrcTools = {
     this.displayedAt = 0
     this.currentLineData.line = 0
     this.currentLineData.text = ''
-    for (const hook of this.playHooks) hook(-1, '')
+    // 新歌词与首行同拍发布，不先清行闪一拍再亮
+    for (const hook of this.playHooks) hook(lines.length ? 0 : -1, lines[0]?.text ?? '')
     for (const hook of this.setLyricHooks) hook(lines)
   },
   addPlayHook(hook: PlayHook) {

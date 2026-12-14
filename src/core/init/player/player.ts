@@ -19,7 +19,8 @@ export default async(setting: LX.AppSetting) => {
     setIsPlay(true)
   }
   const setPauseStatus = () => {
-    setIsPlay(false)
+    // 缓冲/加载不是用户暂停：按钮保持播放态，不闪一两下（真机录屏实锤）
+    if (!global.lx.isBuffering) setIsPlay(false)
     if (global.lx.isPlayedStop) void pause()
   }
 
