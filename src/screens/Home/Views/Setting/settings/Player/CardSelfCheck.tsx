@@ -6,6 +6,7 @@ import Text from '@/components/common/Text'
 import { useI18n } from '@/lang'
 import { createStyle, toast } from '@/utils/tools'
 import { getCardDiagnostics, reassertNowPlayingSession } from '@/utils/nativeModules/nowPlaying'
+import { getStreamingFlacPositionStamped } from '@/utils/nativeModules/streamingFlac'
 import { reloadConfig } from '@/plugins/player'
 
 /**
@@ -43,6 +44,16 @@ export default memo(() => {
         toast(t('setting_play_card_self_check_unavailable'))
         return
       }
+      // 原型原生 FLAC 位置定量分量（播放中点自检截图即可定量恒定偏置出在
+      // 哪个延迟分量）；非原型播放/旧包拿不到就静默不显示这一行。
+      const clockDiag = await getStreamingFlacPositionStamped().then(s => s.diagnostics).catch(() => undefined)
+      const fmtMs = (v?: number) => (v == null || v < 0 ? '?' : `${Math.round(v)}`)
+      const clockLines = clockDiag && (clockDiag.sampleRate ?? 0) > 0
+        ? [
+            `clock: lat=${fmtMs(clockDiag.latencyMs)}ms smooth=${fmtMs(clockDiag.latencySmoothedMs)} tp=${fmtMs(clockDiag.timePitchMs)}${clockDiag.timePitchBypass ? '(bypass)' : ''} main=${fmtMs(clockDiag.mainMixerMs)} out=${fmtMs(clockDiag.outputLatencyMs)} pres=${fmtMs(clockDiag.presentationMs)} sess=${fmtMs(clockDiag.sessionOutputMs)} io=${fmtMs(clockDiag.ioBufferMs)} srcOPL=${fmtMs(clockDiag.sourceOutputPresentationMs)}`,
+            `clock2: diff=${fmtMs(clockDiag.sourceFrameDiffMs)}ms block=${clockDiag.blockFrames ?? '?'} sr=${clockDiag.sampleRate ?? '?'}/${clockDiag.hardwareRate ?? '?'} rate=${clockDiag.rate ?? '?'} corr=${clockDiag.corrections ?? '?'}`,
+          ]
+        : []
       const lines = [
         `${t('setting_play_card_self_check_version')}: ${d.appVersion || '?'}`,
         `${t('setting_play_card_self_check_engine')}: ${d.nativeFlacOwnsSession ? 'nativeFlac' : 'AVPlayer'} / playing=${d.enginePlaying ? 'Y' : 'N'}`,
@@ -52,6 +63,7 @@ export default memo(() => {
         `AE: active=${d.aetherSessionActive ? 'Y' : 'N'} engine=${d.aether?.engineCreated ? d.aether.engineState ?? '?' : 'none'} owns=${d.aether?.ownsNowPlaying ? 'Y' : 'N'} title=${d.aether?.titleStaged ? 'Y' : 'N'} artwork=${d.aether?.artworkStaged ? 'Y' : 'N'}${d.aether?.artworkLoading ? '(loading)' : ''}`,
         `${t('setting_play_card_self_check_publish')}: ${describeAge(d.sincePublishMs)} / session=${d.sessionActive ? 'Y' : 'N'} / recvEvents=${d.receivingRemoteEvents ? 'Y' : 'N'}`,
         `${t('setting_play_card_self_check_recv')}: ${d.recvCount} (${describeAge(d.sinceRecvMs)}) / reassert=${d.reassertCount}`,
+        ...clockLines,
         '',
         t('setting_play_card_self_check_hint'),
       ]

@@ -6,8 +6,8 @@
  * 抖动三来源与看门狗对策：
  * ① 管线延迟每拍现读现用 → 时间常数 0.35s 指数平滑，>0.25s 跳变
  *    （路由切换）立即接受；
- * ② 时间戳映射/帧计数双估算来回切换（旧容忍分歧 0.75s）→ 映射新鲜度
- *    0.35s、分歧 >0.35s 不采用、连续 3 拍 >0.25s 熔断 2s、<0.08s 解除；
+ * ② 时间戳映射/帧计数双估算来回切换 → 映射新鲜（回调 0.35s 内）时只认
+ *    映射一路、帧计数兜底，分歧只留痕不切换（切换本身是跳变源）；
  * ③ 发布位置无单调/限速 + JS 每 100ms 硬重锚 → 原生同代际只许前进、
  *    每拍纠偏按 0.3s 时间常数增益追误差并限幅 10ms+采样间隔20%
  *    （旧限幅 30ms+半采样间隔每拍放行 80ms，抖动大半穿透，真机
@@ -42,23 +42,22 @@ check('管线延迟指数平滑（时间常数 0.35s）而非每拍现读现用'
   /watchdogSmoothedLatencySeconds \* MAX\(self\.currentRate/.test(fn))
 check('延迟跳变 >0.25s（路由切换）立即接受不拖尾',
   /fabs\(rawLatencySeconds - self\.watchdogSmoothedLatencySeconds\) > 0\.25/.test(fn))
-check('映射新鲜度守卫 0.35s（旧映射不外推穿静音/欠载间隙）',
-  /elapsed > -0\.05 && elapsed < 0\.35/.test(fn) && !/elapsed < 2\.0/.test(fn))
-check('双估算分歧 >0.35s 不采用映射（旧 0.75s 容忍已收紧）',
-  /fabs\(sourceFrameDiff\) <= 0\.35/.test(fn) && !/<= 0\.75/.test(fn))
-check('连续 3 拍分歧 >0.25s 熔断映射 2s、<0.08s 解除',
-  /fabs\(sourceFrameDiff\) > 0\.25/.test(fn) &&
-  /watchdogSourceBadStreak >= 3/.test(fn) &&
-  /watchdogSourceDistrustUntilHostSeconds = nowHostSeconds \+ 2\.0/.test(fn) &&
-  /fabs\(sourceFrameDiff\) < 0\.08/.test(fn))
+check('映射新鲜度看回调时刻 0.35s（旧映射不外推穿静音/欠载间隙，elapsed 允许为负）',
+  /mapCallbackAgeSeconds > -0\.05 && mapCallbackAgeSeconds < 0\.35/.test(fn) &&
+  /mapElapsedSeconds > -0\.5 && mapElapsedSeconds < 0\.35/.test(fn))
+check('映射新鲜时只认映射一路（分歧只留痕、不熔断切换，切换本身是跳变源）',
+  /rawPosition = sourcePosition;/.test(fn) &&
+  !/watchdogSourceDistrustUntilHostSeconds/.test(fn) &&
+  /watchdogLastSourceFrameDiffMs = sourceFrameDiff \* 1000\.0/.test(fn))
 check('发布位置单调守卫（同代际永不后退）',
   /correctedPosition = MAX\(correctedPosition, self\.watchdogPositionSeconds\)/.test(fn))
 check('每拍纠偏增益模型（0.3s 时间常数）+ 限幅 10ms+采样间隔20%',
   /watchdogGain = 1\.0 - exp\(-dt \/ 0\.3\)/.test(fn) &&
   /maxCorrectionSeconds = 0\.01 \+ dt \* 0\.2/.test(fn) &&
   /LXClampDouble\(errorSeconds \* watchdogGain, -maxCorrectionSeconds, maxCorrectionSeconds\)/.test(fn))
-check('管线延迟不重复扣 outputNode.latency（presentationLatency 已含）',
-  /presentationLatency 已含 outputNode/.test(SRC))
+check('outputNode.latency 恒计入（presentationLatency 只是硬件延迟、不含处理延迟）',
+  /latency \+= MAX\(0, self\.engine\.outputNode\.latency\);/.test(SRC) &&
+  !/presentationLatency 已含 outputNode/.test(SRC))
 check('代际/变速/长间隔重新锚定不跨断点限速',
   /watchdogGeneration != self\.playbackGeneration/.test(fn) &&
   /fabsf\(self\.watchdogRate - self\.currentRate\) > 0\.001f/.test(fn) &&

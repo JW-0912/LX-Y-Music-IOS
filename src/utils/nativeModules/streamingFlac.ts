@@ -63,6 +63,25 @@ export interface StreamingFlacStampedPosition {
   position: number
   /** 快照的原生时钟戳（CACurrentMediaTime 毫秒），供歌词时钟锚点回放 */
   snapshotAt: number
+  /** 位置定量诊断分量（自检页截图定量用，旧包无此字段） */
+  diagnostics?: {
+    latencyMs?: number
+    latencySmoothedMs?: number
+    timePitchMs?: number
+    timePitchBypass?: boolean
+    mainMixerMs?: number
+    outputLatencyMs?: number
+    presentationMs?: number
+    sessionOutputMs?: number
+    ioBufferMs?: number
+    sourceOutputPresentationMs?: number
+    sourceFrameDiffMs?: number
+    blockFrames?: number
+    sampleRate?: number
+    hardwareRate?: number
+    rate?: number
+    corrections?: number
+  }
 }
 
 interface NativeStreamingFlacEventModule {

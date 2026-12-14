@@ -58,10 +58,10 @@ check('位置扣管线延迟（×倍率）作兜底',
 check('照 AE sourceTime：渲染时间戳映射优先、帧计数兜底',
   /_renderMapValid\.load/.test(positionFn) &&
   /secondsForHostTime:mach_absolute_time\(\)/.test(positionFn) &&
-  /fabs\(sourceFrameDiff\) <= 0\.35/.test(positionFn) &&
-  /_renderMapGeneration\.load\(std::memory_order_acquire\) == self\.playbackGeneration/.test(positionFn))
+  /rawPosition = sourcePosition;/.test(positionFn) &&
+  /mapGeneration == self\.playbackGeneration/.test(positionFn))
 check('mHostTime 是渲染时刻非呈现时刻：外推必须再扣管线延迟',
-  /elapsed \* MAX\(self\.currentRate, 0\.0f\) - latencySeconds/.test(positionFn))
+  /mapElapsedSeconds \* MAX\(self\.currentRate, 0\.0f\) - latencySeconds/.test(positionFn))
 check('渲染回调存媒体帧↔hostTime 映射（anchor+renderedBefore）',
   /_renderMapMediaFrame\.store\(_anchorFrameAtomic\.load\(std::memory_order_acquire\) \+ renderedBefore/.test(SRC) &&
   /kAudioTimeStampHostTimeValid/.test(SRC))

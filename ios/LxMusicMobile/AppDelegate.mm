@@ -4227,16 +4227,16 @@ RCT_REMAP_METHOD(updateEqualizerConfig, updateEqualizerConfig:(NSDictionary *)co
 @property (nonatomic, assign) BOOL seekInProgress;
 @property (nonatomic, assign) BOOL resumeAfterBuffering; // 缓冲后恢复用低阈值，不再等满起播缓冲
 // 位置时钟看门狗状态（2026-12-14 真机：逐字/整行时而提前时而滞后）：
-// 管线延迟平滑值、上一拍已发布位置及其 host 时刻/代际/倍率、双估算分歧
-// 熔断计数与截止时刻、纠偏日志节流与累计次数。全部只在 renderQueue 内读写
+// 管线延迟平滑值、上一拍已发布位置及其 host 时刻/代际/倍率、纠偏日志
+// 节流与累计次数、最近一次双估算分歧（只留痕定量、不再据此切换估算源，
+// 切换本身就是跳变源）。全部只在 renderQueue 内读写
 // （currentPlaybackPositionLocked 的调用方都持 renderQueue），无需原子。
 @property (nonatomic, assign) double watchdogSmoothedLatencySeconds; // <0 = 未初始化
 @property (nonatomic, assign) double watchdogPositionSeconds; // <0 = 无锚点
 @property (nonatomic, assign) double watchdogHostSeconds;
 @property (nonatomic, assign) int64_t watchdogGeneration;
 @property (nonatomic, assign) float watchdogRate;
-@property (nonatomic, assign) NSInteger watchdogSourceBadStreak;
-@property (nonatomic, assign) double watchdogSourceDistrustUntilHostSeconds;
+@property (nonatomic, assign) double watchdogLastSourceFrameDiffMs;
 @property (nonatomic, assign) double watchdogLastLogHostSeconds;
 @property (nonatomic, assign) int64_t watchdogCorrectionCount;
 #if LX_HAS_LIBFLAC
@@ -4271,8 +4271,14 @@ static NSString *LXStreamingFlacDecoderErrorStatusName(FLAC__StreamDecoderErrorS
   // 作兜底（同 AE sourceTime 优先、currentTime 兜底）。seek/切歌靠
   // generation 失配作废旧映射。
   std::atomic<int64_t> _anchorFrameAtomic;
+  // 映射四元组（媒体帧/mHostTime/回调时刻/块帧数/代际）用 seqlock 一致读写：
+  // 分开读原子量会在渲染回调更新中途读到撕裂配对（新帧配旧时刻），误差
+  // 达一整块。写侧序号奇→写→偶，读侧序号变化/为奇就重试。
+  std::atomic<uint64_t> _renderMapSeq;
   std::atomic<int64_t> _renderMapMediaFrame;
   std::atomic<uint64_t> _renderMapHostTime;
+  std::atomic<uint64_t> _renderMapCallbackHostTime;
+  std::atomic<int64_t> _renderMapBlockFrames;
   std::atomic<int64_t> _renderMapGeneration;
   std::atomic<bool> _renderMapValid;
   std::shared_ptr<LXRealtimeEqualizerProcessor> _realtimeEqualizerProcessor;
@@ -4303,8 +4309,11 @@ RCT_EXPORT_MODULE();
     _pitchPlaybackRate.store(1.0f, std::memory_order_release);
     _renderInFlight.store(0, std::memory_order_release);
     _anchorFrameAtomic.store(0, std::memory_order_release);
+    _renderMapSeq.store(0, std::memory_order_release);
     _renderMapMediaFrame.store(0, std::memory_order_release);
     _renderMapHostTime.store(0, std::memory_order_release);
+    _renderMapCallbackHostTime.store(0, std::memory_order_release);
+    _renderMapBlockFrames.store(0, std::memory_order_release);
     _renderMapGeneration.store(-1, std::memory_order_release);
     _renderMapValid.store(false, std::memory_order_release);
     self.watchdogSmoothedLatencySeconds = -1;
@@ -4312,8 +4321,7 @@ RCT_EXPORT_MODULE();
     self.watchdogHostSeconds = 0;
     self.watchdogGeneration = -1;
     self.watchdogRate = 1.0f;
-    self.watchdogSourceBadStreak = 0;
-    self.watchdogSourceDistrustUntilHostSeconds = 0;
+    self.watchdogLastSourceFrameDiffMs = 0;
     self.watchdogLastLogHostSeconds = 0;
     self.watchdogCorrectionCount = 0;
     _lastRealtimeEqualizerEnabled = NO;
@@ -4446,8 +4454,8 @@ RCT_EXPORT_MODULE();
 // soundEffectMixer → mainMixer → outputNode → 硬件呈现。_renderedFrames 在源节点
 // 回调里就计数，不扣这段管线延迟，报出的位置恒比可听位置靠前（逐字提前、seek
 // 落点看着不准，2026-12-14 原型版真机实锤）。延迟全部取系统实测值，不写死常数：
-// 节点 latency（处理延迟）+ outputNode.presentationLatency（呈现延迟，含 IO
-// 缓冲与硬件/蓝牙链路）；presentationLatency 报 0（未知）时退回会话的
+// 逐节点 latency（处理延迟，含 outputNode 自身）+ outputNode.presentationLatency
+// （硬件呈现延迟）；presentationLatency 报 0（未知）时退回会话的
 // outputLatency + IOBufferDuration。湿路 reverb 是并行支路、主信号走干路，不计。
 - (double)outputPipelineLatencySecondsLocked {
   if (self.engine == nil) return 0;
@@ -4459,13 +4467,17 @@ RCT_EXPORT_MODULE();
   if (self.dryMixerNode != nil) latency += MAX(0, self.dryMixerNode.latency);
   if (self.soundEffectMixerNode != nil) latency += MAX(0, self.soundEffectMixerNode.latency);
   latency += MAX(0, self.engine.mainMixerNode.latency);
+  // outputNode.latency 恒计入：按苹果头文件，presentationLatency 只是
+  // 硬件呈现延迟（kAudioDevicePropertyLatency + 流延迟），不含 outputNode
+  // 自身处理延迟；直连 output 的节点 outputPresentationLatency =
+  // presentationLatency + outputNode.latency，两段是相加关系不是包含关系。
+  // 上一版把它当重复扣去掉，位置恒提前这一截（采样率转换延迟就在这段里），
+  // 看门狗只能平滑抖动、纠不了恒定偏置（2026-12-14 真机仍不准后查清）。
+  latency += MAX(0, self.engine.outputNode.latency);
   double presentationLatency = self.engine.outputNode.presentationLatency;
   if (presentationLatency > 0) {
-    // presentationLatency 已含 outputNode 自身处理延迟+硬件呈现延迟，
-    // 再加 outputNode.latency 是重复扣（位置恒滞后一截），只取呈现延迟。
     latency += presentationLatency;
   } else {
-    latency += MAX(0, self.engine.outputNode.latency);
     AVAudioSession *session = [AVAudioSession sharedInstance];
     latency += MAX(0, session.outputLatency) + MAX(0, session.IOBufferDuration);
   }
@@ -4982,23 +4994,27 @@ RCT_EXPORT_MODULE();
   // 解码帧，数秒级），与这里的管线延迟（百毫秒级）是两回事，别混。
   self.completedFrames = self.playbackAnchorFrame + renderedFrames;
   // —— 位置时钟看门狗（2026-12-14 真机：逐字/整行时而提前时而滞后）——
-  // 抖动有三个来源，看门狗逐个盯住：
+  // 抖动来源与对策：
   // ① 管线延迟每拍现读现用：presentationLatency 随路由/蓝牙链路状态微抖，
-  //    延迟抖多少、报出位置就反向抖多少。改时间常数 0.35s 的指数平滑；
-  //    跳变 >0.25s 视为路由切换（插拔耳机/切蓝牙），立即接受新值不拖尾。
-  // ② 双估算来回切换：时间戳映射估算与帧计数估算口径不同（映射外推穿过
-  //    静音/欠载间隙会虚涨、帧计数则停住），旧守卫容忍 0.75s 分歧，切换
-  //    瞬间位置一跳就是几百毫秒。改：映射须新鲜（0.35s 内有新渲染块，
-  //    旧映射不再外推穿间隙）、分歧 >0.35s 不采用映射、连续 3 拍分歧
-  //    >0.25s 熔断映射 2s 只用帧计数，分歧收敛 <0.08s 才解除熔断。
-  // ③ 发布位置无单调/限速约束：采样抖动直接变成歌词时钟抖动。改：同代际
-  //    播放中发布位置只许前进，且每拍纠偏量限幅（30ms + 半个采样间隔），
-  //    真实偏差用几拍平滑追回，不许一拍跳变。seek/切歌（代际变化）、
-  //    变速、长间隔（>2s，后台/长暂停）一律重新锚定，不跨断点限速。
+  //    延迟抖多少、报出位置就反向抖多少。时间常数 0.35s 指数平滑；跳变
+  //    >0.25s 视为路由切换，立即接受新值并作废看门狗锚点（真实台阶不许
+  //    再用约 1s 慢慢追，追的过程整段都是错的）。
+  // ② 双估算口径不同：帧计数把最新一整块都算已播（块尾还没出声，恒提前
+  //    0~一整块、随查询相位抖），时间戳映射才是可听位置。映射新鲜时只认
+  //    映射一路，帧计数只在无新鲜映射时兜底；分歧只留痕定量、不再据此
+  //    熔断切换——切换瞬间就是一整块量级的跳变。
+  // ③ 发布位置无单调/限速约束：采样抖动直接变成歌词时钟抖动。同代际
+  //    播放中发布位置只许前进，纠偏按增益+限幅平滑追。seek/切歌（代际
+  //    变化）、变速、长间隔（>2s）重新锚定，不跨断点限速。本函数调用方
+  //    不止 100ms 校准（缓冲查询/卡片同步/状态事件都调），30ms 内的重复
+  //    调用只外推不推进看门狗状态，纠偏速度不随调用频率漂移。
   double rawLatencySeconds = [self outputPipelineLatencySecondsLocked];
-  if (self.watchdogSmoothedLatencySeconds < 0 ||
-      fabs(rawLatencySeconds - self.watchdogSmoothedLatencySeconds) > 0.25) {
+  BOOL latencyJumped = NO;
+  if (self.watchdogSmoothedLatencySeconds < 0) {
     self.watchdogSmoothedLatencySeconds = rawLatencySeconds;
+  } else if (fabs(rawLatencySeconds - self.watchdogSmoothedLatencySeconds) > 0.25) {
+    self.watchdogSmoothedLatencySeconds = rawLatencySeconds;
+    latencyJumped = YES;
   } else if (self.watchdogHostSeconds > 0) {
     double latencyDt = nowHostSeconds - self.watchdogHostSeconds;
     if (latencyDt > 0 && latencyDt <= 2.0) {
@@ -5021,31 +5037,48 @@ RCT_EXPORT_MODULE();
   double rawPosition = framePosition;
   double sourceFrameDiff = 0;
   BOOL hasSourceCandidate = NO;
-  if (_renderMapValid.load(std::memory_order_acquire) &&
-      _renderMapGeneration.load(std::memory_order_acquire) == self.playbackGeneration &&
-      _sourceRenderingEnabled.load(std::memory_order_acquire) &&
+  int64_t mapBlockFrames = 0;
+  double mapElapsedSeconds = 0;
+  double mapCallbackAgeSeconds = -1;
+  if (_sourceRenderingEnabled.load(std::memory_order_acquire) &&
       self.playbackStarted && !self.manualPause) {
-    uint64_t mapHostTime = _renderMapHostTime.load(std::memory_order_acquire);
-    double elapsed = nowHostSeconds - [AVAudioTime secondsForHostTime:mapHostTime];
-    // 新鲜度守卫：渲染块正常每几毫秒一拍，0.35s 没新块说明已欠载/静音，
-    // 旧映射外推只会虚涨穿过间隙、恢复时再 snap 回来（提前→滞后横跳）。
-    if (mapHostTime > 0 && elapsed > -0.05 && elapsed < 0.35) {
-      double sourcePosition = (double)_renderMapMediaFrame.load(std::memory_order_acquire) / self.sampleRate +
-                              elapsed * MAX(self.currentRate, 0.0f) - latencySeconds;
-      if (sourcePosition >= 0) {
-        hasSourceCandidate = YES;
-        sourceFrameDiff = sourcePosition - framePosition;
-        if (fabs(sourceFrameDiff) > 0.25) {
-          self.watchdogSourceBadStreak += 1;
-          if (self.watchdogSourceBadStreak >= 3) {
-            self.watchdogSourceDistrustUntilHostSeconds = nowHostSeconds + 2.0;
-          }
-        } else if (fabs(sourceFrameDiff) < 0.08) {
-          self.watchdogSourceBadStreak = 0;
-          self.watchdogSourceDistrustUntilHostSeconds = 0;
-        }
-        if (fabs(sourceFrameDiff) <= 0.35 &&
-            nowHostSeconds >= self.watchdogSourceDistrustUntilHostSeconds) {
+    // seqlock 一致读映射四元组：序号为奇（写中）或读前后变化（读到撕裂
+    // 配对）就重试，渲染回调每几毫秒一拍，最多重试几次必拿到一致快照。
+    int64_t mapMediaFrame = 0;
+    int64_t mapGeneration = -1;
+    uint64_t mapHostTime = 0;
+    uint64_t mapCallbackHostTime = 0;
+    BOOL mapValid = NO;
+    BOOL mapConsistent = NO;
+    for (int attempt = 0; attempt < 8 && !mapConsistent; attempt++) {
+      uint64_t mapSeqBefore = _renderMapSeq.load(std::memory_order_acquire);
+      if ((mapSeqBefore & 1ULL) != 0) continue;
+      mapValid = _renderMapValid.load(std::memory_order_acquire);
+      mapMediaFrame = _renderMapMediaFrame.load(std::memory_order_acquire);
+      mapHostTime = _renderMapHostTime.load(std::memory_order_acquire);
+      mapCallbackHostTime = _renderMapCallbackHostTime.load(std::memory_order_acquire);
+      mapBlockFrames = _renderMapBlockFrames.load(std::memory_order_acquire);
+      mapGeneration = _renderMapGeneration.load(std::memory_order_acquire);
+      uint64_t mapSeqAfter = _renderMapSeq.load(std::memory_order_acquire);
+      mapConsistent = mapSeqBefore == mapSeqAfter;
+    }
+    if (mapConsistent && mapValid && mapGeneration == self.playbackGeneration &&
+        mapHostTime > 0 && mapCallbackHostTime > 0) {
+      mapElapsedSeconds = nowHostSeconds - [AVAudioTime secondsForHostTime:mapHostTime];
+      mapCallbackAgeSeconds = nowHostSeconds - [AVAudioTime secondsForHostTime:mapCallbackHostTime];
+      // 新鲜度看回调发生时刻，不看 mHostTime：HAL 时间戳可领先墙钟一个
+      // IO 缓冲以上，大缓冲时 elapsed 为负是正常的，拿它判新鲜会误杀映射
+      // 退回帧计数（恒提前一整块）。0.35s 没新回调说明欠载/静音，旧映射
+      // 外推只会虚涨穿过间隙，此时才退回帧计数兜底。elapsed 本身只做
+      // 合理性钳制（负得离谱或正得离谱说明配对不可信）。
+      if (mapCallbackAgeSeconds > -0.05 && mapCallbackAgeSeconds < 0.35 &&
+          mapElapsedSeconds > -0.5 && mapElapsedSeconds < 0.35) {
+        double sourcePosition = (double)mapMediaFrame / self.sampleRate +
+                                mapElapsedSeconds * MAX(self.currentRate, 0.0f) - latencySeconds;
+        if (sourcePosition >= 0) {
+          hasSourceCandidate = YES;
+          sourceFrameDiff = sourcePosition - framePosition;
+          self.watchdogLastSourceFrameDiffMs = sourceFrameDiff * 1000.0;
           rawPosition = sourcePosition;
         }
       }
@@ -5062,6 +5095,7 @@ RCT_EXPORT_MODULE();
     return self.lastKnownPosition;
   }
   double dt = nowHostSeconds - self.watchdogHostSeconds;
+  if (latencyJumped) self.watchdogPositionSeconds = -1;
   if (self.watchdogPositionSeconds < 0 ||
       self.watchdogGeneration != self.playbackGeneration ||
       fabsf(self.watchdogRate - self.currentRate) > 0.001f ||
@@ -5071,6 +5105,14 @@ RCT_EXPORT_MODULE();
     self.watchdogGeneration = self.playbackGeneration;
     self.watchdogRate = self.currentRate;
     self.lastKnownPosition = rawPosition;
+    return self.lastKnownPosition;
+  }
+  if (dt < 0.03) {
+    // 调用频率守卫：缓冲查询/卡片同步等调用方会在 100ms 校准之间插进来，
+    // 每次都推进看门狗会让限幅的 10ms 地板把纠偏速度随调用频率放大。
+    // 30ms 内只按锚点外推返回，不动看门狗状态。
+    double extrapolated = self.watchdogPositionSeconds + dt * MAX(self.currentRate, 0.0f);
+    self.lastKnownPosition = MAX(extrapolated, self.watchdogPositionSeconds);
     return self.lastKnownPosition;
   }
   double expectedPosition = self.watchdogPositionSeconds + dt * MAX(self.currentRate, 0.0f);
@@ -5085,17 +5127,30 @@ RCT_EXPORT_MODULE();
     LXClampDouble(errorSeconds * watchdogGain, -maxCorrectionSeconds, maxCorrectionSeconds);
   // 单调守卫：同代际播放中发布位置永不后退，后退采样只许让它慢一点追。
   correctedPosition = MAX(correctedPosition, self.watchdogPositionSeconds);
-  if (fabs(errorSeconds) > 0.04) {
-    self.watchdogCorrectionCount += 1;
-    // 纠偏留痕（5s 节流）：真机再对不上先看这行数——raw 与 expected 差
-    // 多少、双估算分歧多少、延迟原值/平滑值各多少，不再凭感觉挪参数。
-    if (nowHostSeconds - self.watchdogLastLogHostSeconds >= 5.0) {
-      self.watchdogLastLogHostSeconds = nowHostSeconds;
-      NSLog(@"###LXStreamingFlac### clockWatchdog corrections=%lld raw=%.3f expected=%.3f errorMs=%.0f sourceFrameDiffMs=%.0f hasSource=%d latencyRawMs=%.0f latencySmoothedMs=%.0f",
-            (long long)self.watchdogCorrectionCount, rawPosition, expectedPosition,
-            errorSeconds * 1000.0, sourceFrameDiff * 1000.0, hasSourceCandidate ? 1 : 0,
-            rawLatencySeconds * 1000.0, self.watchdogSmoothedLatencySeconds * 1000.0);
-    }
+  if (fabs(errorSeconds) > 0.04) self.watchdogCorrectionCount += 1;
+  // 全分量留痕（播放中每 5s 必打一行）：恒定偏置时误差约 0，旧日志
+  // 只在误差 >40ms 时打、永远没数，真机无法定量。这一行把延迟每个
+  // 分量、双估算分歧、块大小、采样率全摊开，再不准先看这行数。
+  if (nowHostSeconds - self.watchdogLastLogHostSeconds >= 5.0) {
+    self.watchdogLastLogHostSeconds = nowHostSeconds;
+    AVAudioSession *session = [AVAudioSession sharedInstance];
+    NSLog(@"###LXStreamingFlac### clockWatchdog corrections=%lld raw=%.3f corrected=%.3f errorMs=%.0f sourceFrameDiffMs=%.0f hasSource=%d blockFrames=%lld mapElapsedMs=%.0f callbackAgeMs=%.0f latencyRawMs=%.0f latencySmoothedMs=%.0f timePitchMs=%.0f bypass=%d dryMs=%.0f seFxMs=%.0f mainMixerMs=%.0f outputLatencyMs=%.0f presentationMs=%.0f sessionOutputMs=%.0f ioBufferMs=%.0f sourceOutputPresentationMs=%.0f sampleRate=%.0f hardwareRate=%.0f rate=%.2f",
+          (long long)self.watchdogCorrectionCount, rawPosition, correctedPosition,
+          errorSeconds * 1000.0, sourceFrameDiff * 1000.0, hasSourceCandidate ? 1 : 0,
+          (long long)mapBlockFrames, mapElapsedSeconds * 1000.0, mapCallbackAgeSeconds * 1000.0,
+          rawLatencySeconds * 1000.0, self.watchdogSmoothedLatencySeconds * 1000.0,
+          self.timePitchNode != nil ? self.timePitchNode.latency * 1000.0 : -1,
+          self.timePitchNode != nil && self.timePitchNode.bypass ? 1 : 0,
+          self.dryMixerNode != nil ? self.dryMixerNode.latency * 1000.0 : -1,
+          self.soundEffectMixerNode != nil ? self.soundEffectMixerNode.latency * 1000.0 : -1,
+          self.engine != nil ? self.engine.mainMixerNode.latency * 1000.0 : -1,
+          self.engine != nil ? self.engine.outputNode.latency * 1000.0 : -1,
+          self.engine != nil ? self.engine.outputNode.presentationLatency * 1000.0 : -1,
+          session.outputLatency * 1000.0, session.IOBufferDuration * 1000.0,
+          self.sourceNode != nil ? self.sourceNode.outputPresentationLatency * 1000.0 : -1,
+          self.sampleRate,
+          self.engine != nil ? self.engine.outputNode.outputFormat.sampleRate : -1,
+          (double)self.currentRate);
   }
   self.watchdogPositionSeconds = correctedPosition;
   self.watchdogHostSeconds = nowHostSeconds;
@@ -5217,11 +5272,18 @@ RCT_EXPORT_MODULE();
     int64_t renderedBefore = _renderedFrames.fetch_add((int64_t)framesRead, std::memory_order_acq_rel);
     if (framesRead > 0 && timestamp != NULL && (timestamp->mFlags & kAudioTimeStampHostTimeValid) &&
         _renderPlaybackGeneration.load(std::memory_order_acquire) == callbackGeneration) {
+      // seqlock 写：序号先变奇、写完四元组再变偶，读侧据此拒绝撕裂配对。
+      // 回调时刻单独存：新鲜度看回调发生时刻，mHostTime 可领先墙钟一个
+      // IO 缓冲以上，不能拿它判新鲜（见 currentPlaybackPositionLocked）。
+      _renderMapSeq.fetch_add(1, std::memory_order_acq_rel);
       _renderMapMediaFrame.store(_anchorFrameAtomic.load(std::memory_order_acquire) + renderedBefore,
                                  std::memory_order_release);
       _renderMapHostTime.store(timestamp->mHostTime, std::memory_order_release);
+      _renderMapCallbackHostTime.store(mach_absolute_time(), std::memory_order_release);
+      _renderMapBlockFrames.store((int64_t)framesRead, std::memory_order_release);
       _renderMapGeneration.store(callbackGeneration, std::memory_order_release);
       _renderMapValid.store(true, std::memory_order_release);
+      _renderMapSeq.fetch_add(1, std::memory_order_acq_rel);
     }
   }
   if (isSilence != NULL) *isSilence = framesRead == 0;
@@ -5824,11 +5886,34 @@ RCT_REMAP_METHOD(getPosition, getStreamPositionWithResolver:(RCTPromiseResolveBl
 RCT_REMAP_METHOD(getPositionStamped, getStreamPositionStampedWithResolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
   __block double position = 0;
   __block double snapshotAt = 0;
+  __block NSDictionary *diagnostics = nil;
   dispatch_sync(self.renderQueue, ^{
     position = [self currentPlaybackPositionLocked];
     snapshotAt = CACurrentMediaTime() * 1000.0;
+    // 位置定量诊断分量（自检页截图用）：延迟每个分量、双估算分歧、块大小、
+    // 文件/硬件采样率全摊开。恒定偏置靠看门狗纠不了，必须先有这组数才能
+    // 判断偏置出在哪个分量，不再凭感觉挪参数。
+    AVAudioSession *session = [AVAudioSession sharedInstance];
+    diagnostics = @{
+      @"latencyMs": @([self outputPipelineLatencySecondsLocked] * 1000.0),
+      @"latencySmoothedMs": @(MAX(self.watchdogSmoothedLatencySeconds, 0) * 1000.0),
+      @"timePitchMs": @(self.timePitchNode != nil ? self.timePitchNode.latency * 1000.0 : -1),
+      @"timePitchBypass": @(self.timePitchNode != nil && self.timePitchNode.bypass),
+      @"mainMixerMs": @(self.engine != nil ? self.engine.mainMixerNode.latency * 1000.0 : -1),
+      @"outputLatencyMs": @(self.engine != nil ? self.engine.outputNode.latency * 1000.0 : -1),
+      @"presentationMs": @(self.engine != nil ? self.engine.outputNode.presentationLatency * 1000.0 : -1),
+      @"sessionOutputMs": @(session.outputLatency * 1000.0),
+      @"ioBufferMs": @(session.IOBufferDuration * 1000.0),
+      @"sourceOutputPresentationMs": @(self.sourceNode != nil ? self.sourceNode.outputPresentationLatency * 1000.0 : -1),
+      @"sourceFrameDiffMs": @(self.watchdogLastSourceFrameDiffMs),
+      @"blockFrames": @(_renderMapBlockFrames.load(std::memory_order_acquire)),
+      @"sampleRate": @(self.sampleRate),
+      @"hardwareRate": @(self.engine != nil ? self.engine.outputNode.outputFormat.sampleRate : -1),
+      @"rate": @(self.currentRate),
+      @"corrections": @(self.watchdogCorrectionCount),
+    };
   });
-  resolve(@{ @"position": @(position), @"snapshotAt": @(snapshotAt) });
+  resolve(@{ @"position": @(position), @"snapshotAt": @(snapshotAt), @"diagnostics": diagnostics ?: @{} });
 }
 
 RCT_REMAP_METHOD(getBufferedPosition, getStreamBufferedPositionWithResolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {

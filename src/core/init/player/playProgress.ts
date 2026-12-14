@@ -435,14 +435,20 @@ export default () => {
       if (seekLandingTarget != null && seekLandingMusicId == musicId) clearSeekLanding()
       engineConfirmedPlaying = true
       isBufferingHold = false
-      audioClock.setAnchor(anchoredPositionMs(stamped.position, stamped.snapshotAt, stamped.ageMs, calibStartedAt), settingState.setting['player.playbackRate'], true)
+      const anchoredMs = anchoredPositionMs(stamped.position, stamped.snapshotAt, stamped.ageMs, calibStartedAt)
+      audioClock.setAnchor(anchoredMs, settingState.setting['player.playbackRate'], true)
       // 回退守卫（与快路径/慢校准同规）：seek 落地瞬间 sourceTime 可滞后落点
       // 0.3~1.5s，此时 seek 窗口可能已被快路径提前清掉，滞后值直发会让进度条
       // 缩一截再跳回；< 2s 的向后发布丢弃，时钟重锚不受影响，下一拍恢复真实值。
       if (!(stamped.position < playerState.progress.nowPlayTime && (playerState.progress.nowPlayTime - stamped.position) < 2)) {
         setNowPlayTime(stamped.position)
       }
-      anchorLyricToEngineTime(stamped.position * 1000)
+      // 行级 ticker 与逐字时钟同源锚定：逐字锚点补了快照年龄，行级若喂
+      // 未补偿的快照位置，两套时钟就差一个桥往返年龄（整行与逐字对不齐）。
+      // anchoredMs 已减歌词补偿量，加回即引擎坐标的当前时刻位置；
+      // AE 路径 anchoredPositionMs 不补年龄，此式恒等于 stamped.position*1000，
+      // AE 行为数值不变。
+      anchorLyricToEngineTime(anchoredMs + getLyricClockCompensationMs())
       const ageMs = stamped.snapshotAt > 0 ? 0 : Math.max(0, Date.now() - calibStartedAt - stamped.ageMs)
       void reanchorNowPlayingLyric(stamped.position * 1000, stamped.snapshotAt, ageMs)
       void syncNowPlayingState('play')
