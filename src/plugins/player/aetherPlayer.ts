@@ -319,7 +319,14 @@ export const startAetherPlayback = async(musicInfo: LX.Player.PlayMusic, url: st
         usingLocal: false,
       }
       cacheState = state
-      startCacheDownload(state)
+      // 整首下载延后 20 秒再起：起播窗口带宽全给播放流本身，
+      // 不和 FS 边下边播抢同一条链（同 FLAC 对方不用缓冲的差距项）。
+      // 延后期间切歌/停止，cacheState 已换，定时器到期自检作废。
+      setTimeout(() => {
+        if (cacheState == state && currentTrackId == state.trackId && !state.downloadComplete) {
+          startCacheDownload(state)
+        }
+      }, 20000)
     }
     return {
       position: startPosition,

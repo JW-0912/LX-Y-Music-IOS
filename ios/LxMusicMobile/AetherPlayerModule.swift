@@ -403,6 +403,24 @@ final class AetherPlayerModule: RCTEventEmitter {
       options.automaticallySetupAudioSession = false
       options.setPlayerOptionIntValue(1, forKey: "enable-accurate-seek")
       options.setPlayerOptionIntValue(1500, forKey: "accurate-seek-timeout")
+      // 纯音频低门槛起播：FS 默认是视频向参数（packet-buffering 开、
+      // min-frames 50000、探针走 FFmpeg 大默认值），同样的 FLAC 在
+      // AVPlayer 边下边播不用等，FS 却要攒够才出声。逐项压低：
+      // packet-buffering 关，卡顿后有包即出声不等攒满；
+      // min-frames 5（FLAC 一帧约 93ms，约半秒预读即停）；
+      // 高水位 next/last 从 1000/5000ms 压到 300/1000ms 早唤醒读线程；
+      // vn/sn/nodisp 关视频字幕轨，不探不用不解。
+      options.setPlayerOptionIntValue(0, forKey: "packet-buffering")
+      options.setPlayerOptionIntValue(5, forKey: "min-frames")
+      options.setPlayerOptionIntValue(300, forKey: "next-high-water-mark-ms")
+      options.setPlayerOptionIntValue(1000, forKey: "last-high-water-mark-ms")
+      options.setPlayerOptionIntValue(1, forKey: "vn")
+      options.setPlayerOptionIntValue(1, forKey: "sn")
+      options.setPlayerOptionIntValue(1, forKey: "nodisp")
+      // 建项不做精确时长解析（LX-FMusic 同手）：探针压到 256KB、
+      // 分析时长压到 0.5 秒，FLAC 头部信息足够定流，不等探满。
+      options.setFormatOptionIntValue(262144, forKey: "probesize")
+      options.setFormatOptionIntValue(500000, forKey: "analyzeduration")
       var headerLines: [String] = []
       for (key, value) in headers {
         if key.lowercased() == "user-agent" {
@@ -425,7 +443,9 @@ final class AetherPlayerModule: RCTEventEmitter {
         videoRendering: nil,
         audioRendering: audioRenderer
       )
-      player.shouldAutoplay = false
+      // 无起始偏移时让 FS prepared 即自起播，不等通知回主队列再 play；
+      // 有偏移要先 seek 落位，保持手动 play 防从头闪播一瞬。
+      player.shouldAutoplay = autoplay.boolValue && startPosition.doubleValue <= 0
       player.enableAccurateSeek(true)
       self.player = player
       self.pendingLoadResolve = resolve
