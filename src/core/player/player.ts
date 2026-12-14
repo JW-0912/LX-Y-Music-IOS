@@ -30,6 +30,7 @@ import { LIST_IDS } from '@/config/constant'
 import { addListMusics, removeListMusics } from '@/core/list'
 import { addDislikeInfo } from '@/core/dislikeList'
 import { getUnifiedPlaybackState } from '@/plugins/player/engine'
+import { reportNowPlayingBridgeFailure, startNowPlayingCardWatchdog } from '@/utils/nativeModules/nowPlaying'
 import { markTimeoutExitInteraction } from './timeoutExit'
 import { filterList } from './utils'
 
@@ -233,6 +234,11 @@ export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
     if (!gateHoldsThisSong || isGettingUrlIdGateActive()) return
   }
   if (cancelDelayRetry) cancelDelayRetry()
+  // 统一卡片看门狗启动点：取链开始、一旦拉起播放链接马上启动，不等起播
+  // 不等切歌。setMusicUrl 是手动切歌/自然下一首/失败重试/缓存命中/刷新
+  // 的共同入口，在闸门放行后触发最稳；这里只加触发点，不改取链策略。
+  // 停止播放走 syncNowPlayingState('stop') 停看门狗，暂停不停。
+  void startNowPlayingCardWatchdog('get-url').catch((error) => { reportNowPlayingBridgeFailure('startCardWatchdog', error) })
   global.lx.gettingUrlId = createGettingUrlId(musicInfo)
   gettingUrlIdSetAt = Date.now()
   loggedStaleGateValue = null

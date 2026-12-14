@@ -95,6 +95,7 @@ final class AetherPlayerModule: RCTEventEmitter {
   private var desiredPlaying = false
   private var pausedRecoveryGeneration = -1
   private var remoteIntentObserver: NSObjectProtocol?
+  private var watchdogRecoverObserver: NSObjectProtocol?
   private var nowPlayingGeneration = 0
   private var nowPlayingArtworkURL: String?
   private var nowPlayingArtwork: MPMediaItemArtwork?
@@ -115,6 +116,22 @@ final class AetherPlayerModule: RCTEventEmitter {
       guard let self, let playing = note.userInfo?["playing"] as? Bool else { return }
       MainActor.assumeIsolated { self.desiredPlaying = playing }
     }
+    // 统一卡片看门狗（AppDelegate）发现「意图在播但引擎持续 paused ≥2s」
+    // 时发此通知：load 后那次一次性拉回（recoverPausedAfterLoad）覆盖不了
+    // 播几首后中途落 paused 的形态，这里不限代数、由看门狗节流（5s）。
+    // 用户真暂停已清 desiredPlaying，不会误拉。
+    watchdogRecoverObserver = NotificationCenter.default.addObserver(
+      forName: Notification.Name("LXAetherWatchdogRecover"), object: nil, queue: .main
+    ) { [weak self] _ in
+      guard let self else { return }
+      MainActor.assumeIsolated {
+        guard self.desiredPlaying, let engine = self.engine,
+              case .paused = engine.state else { return }
+        engine.play()
+        engine.claimNowPlaying()
+        self.restageNowPlayingIdentity()
+      }
+    }
   }
 
   // AE 侧卡片状态快照：卡片（灵动岛/控制中心/锁屏）在 AE 期间由本模块的会话提供，
@@ -131,6 +148,9 @@ final class AetherPlayerModule: RCTEventEmitter {
         out["ownsNowPlaying"] = engine.ownsAudioNowPlaying
         out["ownsSoftwareNowPlaying"] = engine.ownsSoftwareNowPlaying
       }
+      // 播放意图出口：统一卡片看门狗据此区分「用户暂停」与「意图在播
+      // 却落 paused」，后者要拉回播放并重发卡片。
+      out["desiredPlaying"] = module.desiredPlaying
       out["titleStaged"] = !module.nowPlayingTitle.isEmpty
       out["artworkStaged"] = module.nowPlayingArtwork != nil
       out["artworkLoading"] = module.nowPlayingArtworkLoadingURL != nil
@@ -230,6 +250,12 @@ final class AetherPlayerModule: RCTEventEmitter {
         guard let self else { return }
         if case .landed(let renderedTime) = event.outcome {
           self.lastKnownPosition = renderedTime
+          // seek 不产生 state 生命周期事件：单独通知卡片看门狗立即复核
+          // 已播基线/速率/命令，不等 3s 节拍。
+          NotificationCenter.default.post(
+            name: Notification.Name("LXCardWatchdogPoke"), object: nil,
+            userInfo: ["reason": "seek-landed"]
+          )
           self.sendAetherEvent([
             "type": "seekLanded",
             "position": renderedTime,

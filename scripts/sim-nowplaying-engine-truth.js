@@ -459,7 +459,7 @@ const realReasons = structuralReasons({ native: NATIVE, jsProgress: JS_PROGRESS,
 
 // 反例自检
 const tamperCases = [
-  ['拿掉探针发射（漂移检测退回「只比对同源状态」）', ({ native }) => ({ native: native.replace('  [[NSNotificationCenter defaultCenter] postNotificationName:LXNowPlayingTruthProbeNotificationName object:nil];\n', '') }), '探针'],
+  ['拿掉探针发射（漂移检测退回「只比对同源状态」）', ({ native }) => ({ native: native.replace('      [[NSNotificationCenter defaultCenter] postNotificationName:LXNowPlayingTruthProbeNotificationName object:nil];\n      LXReportNowPlayingEngineTruthFromLifecycle();', '      LXReportNowPlayingEngineTruthFromLifecycle();') }), '探针'],
   ['拿掉 ≥2s 防抖', ({ native }) => ({ native: native.replace('if (nowMs - LXNowPlayingTruthDriftSinceMs < 2000.0) return;', '') }), '防抖'],
   ['封面链路恢复「置空再重发」', ({ native }) => ({ native: native.replace('    LXApplyNowPlayingInfo();\n    // 部分音源封面在播放中途才就绪', '    [MPNowPlayingInfoCenter defaultCenter].nowPlayingInfo = nil;\n    LXApplyNowPlayingInfo();\n    // 部分音源封面在播放中途才就绪') }), '置空'],
   ['回传口径改成「以 App 侧状态为准」', ({ jsProgress }) => ({ jsProgress: jsProgress.replace('if (engineState === \'playing\') {', 'if (true) {') }), '引擎确认 playing'],

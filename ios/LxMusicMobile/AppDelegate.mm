@@ -791,6 +791,44 @@ static NSUInteger LXRemoteCommandRecvCount = 0;
 static double LXNowPlayingLastScreenBrightness = 1.0;
 // 会话重绑次数：诊断页可见，用于判断自愈是否在跑
 static NSUInteger LXNowPlayingSessionReassertCount = 0;
+
+// —— 统一卡片看门狗（控制中心 / 锁屏 / 灵动岛）——
+// 旧链路各管一段：3s reconcile 只在「已有卡片缓存」时才被 LXApplyNowPlayingInfo
+// 拉起、AE 接管时命令可用性同步直接让出、AE 意图（desiredPlaying）只在 Swift
+// 侧且 load 后只拉回一次。于是「取链中还没卡片」「播几首后 engine 落 paused、
+// 发布停滞」「上下首变快进快退十秒」这几格没人盯。统一看门狗补的就是这层：
+// JS 取链开始即启动（startCardWatchdog），此后加载/起播/切歌/暂停/恢复/seek/
+// 自然下一首全程盯，停止播放或清卡才停。节拍复用 reconcile 的 3s 定时器，
+// 事件后另有 0.35s 立即复核（poke 合并防风暴）；纠正动作复用既有机制
+// （ForcePublish 真发、会话重激活、命令 enabled 纠正、AE 意图拉回通知），
+// 不另造发布链、不碰 AE 时钟/逐字。状态矩阵见 scripts/sim-nowplaying-card-watchdog.js。
+static BOOL LXCardWatchdogActive = NO;
+static double LXCardWatchdogStartedAtMs = 0;
+static double LXCardWatchdogLastCheckAtMs = 0;
+static double LXCardWatchdogLastFixAtMs = 0;
+static NSUInteger LXCardWatchdogFixCount = 0;
+static NSString *LXCardWatchdogStartReason = nil;
+static NSString *LXCardWatchdogLastFixReason = nil;
+static NSString *LXCardWatchdogLastFixAction = nil;
+// 意图在播但引擎 paused 的首次观测时刻：须持续 ≥2s 才拉回，避开 load/seek
+// 内部的瞬时 paused 与用户刚按暂停的竞态（意图本身已由 JS/遥控暂停清除）。
+static double LXCardWatchdogIntentPausedSinceMs = 0;
+// 系统音频中断进行中：中断把引擎打成 paused 不是漂移，期间不拉回播放，
+// 免得跟来电/其它 App 抢声道；中断结束通知清掉。
+static BOOL LXCardWatchdogInterruptionActive = NO;
+static BOOL LXCardWatchdogPokeScheduled = NO;
+// 纠正节流：普通纠正最短间隔 2s、意图拉回 5s、发布过期重发 15s（与既有
+// 周期重绑同节奏），防 AE 与本中心双写互相顶着刷。
+static const double LXCardWatchdogFixMinIntervalMs = 2000.0;
+static const double LXCardWatchdogIntentRecoverMinIntervalMs = 5000.0;
+static const double LXCardWatchdogStalePublishMs = 15000.0;
+static double LXCardWatchdogLastIntentRecoverAtMs = 0;
+static double LXCardWatchdogLastStaleFixAtMs = 0;
+static double LXCardWatchdogLastCacheEmptyProbeAtMs = 0;
+static void LXStartCardWatchdog(NSString *reason);
+static void LXStopCardWatchdog(NSString *reason);
+static void LXCardWatchdogCheck(NSString *reason);
+static void LXCardWatchdogPoke(NSString *reason);
 static void LXReportNowPlayingEngineTruthFromLifecycle(void);
 static void LXReinstallRemoteCommandHandlers(void);
 static void LXReassertNowPlayingSession(NSString *reason);
@@ -1081,11 +1119,264 @@ static void LXStartNowPlayingReconcileTimer(void) {
   dispatch_resume(timer);
 }
 
+
+// AE 侧快照（意图/引擎态/身份暂存）：经类名动态取，与自检同一入口，
+// 不依赖 Swift 生成头。desiredPlaying 是 Swift 侧播放意图的唯一出口。
+static NSDictionary *LXCardWatchdogAetherSnapshot(void) {
+  Class aetherClass = NSClassFromString(@"AetherPlayerModule");
+  SEL snapshotSelector = NSSelectorFromString(@"diagnosticSnapshot");
+  if (aetherClass && [aetherClass respondsToSelector:snapshotSelector]) {
+    id snapshot = ((id (*)(id, SEL))objc_msgSend)(aetherClass, snapshotSelector);
+    if ([snapshot isKindOfClass:[NSDictionary class]]) return snapshot;
+  }
+  return @{};
+}
+
+static void LXStartCardWatchdog(NSString *reason) {
+  if (![NSThread isMainThread]) {
+    dispatch_async(dispatch_get_main_queue(), ^{ LXStartCardWatchdog(reason); });
+    return;
+  }
+  double nowMs = CACurrentMediaTime() * 1000.0;
+  if (!LXCardWatchdogActive) {
+    LXCardWatchdogActive = YES;
+    LXCardWatchdogStartedAtMs = nowMs;
+    LXCardWatchdogIntentPausedSinceMs = 0;
+    NSLog(@"###LXNowPlaying### cardWatchdog start reason=%@", reason ?: @"?");
+  }
+  LXCardWatchdogStartReason = [reason copy] ?: @"?";
+  // 取链开始即播放会话开始：元数据/卡片还没到时也保持遥控命令可用、
+  // reconcile 定时器不自杀（它只在无信息且无会话时停表）。
+  LXNowPlayingHasPlaybackSession = YES;
+  LXStartNowPlayingReconcileTimer();
+  LXCardWatchdogPoke(reason ?: @"start");
+}
+
+static void LXStopCardWatchdog(NSString *reason) {
+  if (![NSThread isMainThread]) {
+    dispatch_async(dispatch_get_main_queue(), ^{ LXStopCardWatchdog(reason); });
+    return;
+  }
+  if (!LXCardWatchdogActive) return;
+  LXCardWatchdogActive = NO;
+  LXCardWatchdogIntentPausedSinceMs = 0;
+  NSLog(@"###LXNowPlaying### cardWatchdog stop reason=%@ fixes=%lu",
+        reason ?: @"?", (unsigned long)LXCardWatchdogFixCount);
+  // 定时器留给 reconcile 自己按「无信息且无会话」停表：停止路径随后会清
+  // 会话/缓存，这里抢停会误伤同拍还要跑的收尾发布。
+}
+
+// 事件后立即复核：等 0.35s 让 AE claim/restage、JS 元数据发布先落地，
+// 多个事件合并成一次，避免切歌/seek 连发时复核风暴。
+static void LXCardWatchdogPoke(NSString *reason) {
+  if (!LXCardWatchdogActive || LXCardWatchdogPokeScheduled) return;
+  LXCardWatchdogPokeScheduled = YES;
+  NSString *pokeReason = [reason copy] ?: @"poke";
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    LXCardWatchdogPokeScheduled = NO;
+    LXCardWatchdogCheck(pokeReason);
+  });
+}
+
+static void LXCardWatchdogRecordFix(NSString *drift, NSString *action, double nowMs) {
+  LXCardWatchdogFixCount += 1;
+  LXCardWatchdogLastFixAtMs = nowMs;
+  LXCardWatchdogLastFixReason = [drift copy];
+  LXCardWatchdogLastFixAction = [action copy];
+  NSLog(@"###LXNowPlaying### cardWatchdog fix drift=%@ action=%@ count=%lu",
+        drift, action, (unsigned long)LXCardWatchdogFixCount);
+}
+
+// 统一复核：比对「缓存期望 vs 系统中心实际 vs 命令中心 vs AE 意图」。
+// 只判卡片层（信息在不在、标题/歌手行/封面/时长/已播基线/速率符号、
+// 上下首启用、skip 禁用、会话），不判位置精度、不碰 AE 时钟与逐字。
+static void LXCardWatchdogCheck(NSString *reason) {
+  if (![NSThread isMainThread]) {
+    dispatch_async(dispatch_get_main_queue(), ^{ LXCardWatchdogCheck(reason); });
+    return;
+  }
+  if (!LXCardWatchdogActive) return;
+  double nowMs = CACurrentMediaTime() * 1000.0;
+  LXCardWatchdogLastCheckAtMs = nowMs;
+  // 重绘翻转窗口内系统持有的是假状态，此时判漂移会与翻转打架（同 reconcile）。
+  if (nowMs < LXNowPlayingCardRepaintFlipUntilMs || nowMs < LXNowPlayingArtworkRepaintFlipUntilMs) return;
+
+  NSString *cacheTitle = nil;
+  NSString *cacheArtist = nil;
+  NSString *songLine = nil;
+  NSString *lyricLine = nil;
+  BOOL cacheHasArtwork = NO;
+  double cacheDuration = 0;
+  BOOL cacheHasElapsed = NO;
+  unsigned long infoCount = 0;
+  @synchronized (LXLyricLock()) {
+    infoCount = LXNowPlayingInfoCache.count;
+    id title = LXNowPlayingInfoCache[MPMediaItemPropertyTitle];
+    if ([title isKindOfClass:[NSString class]]) cacheTitle = title;
+    id artist = LXNowPlayingInfoCache[MPMediaItemPropertyArtist];
+    if ([artist isKindOfClass:[NSString class]]) cacheArtist = artist;
+    songLine = LXNowPlayingSongLine;
+    lyricLine = LXNowPlayingCurrentLyricLine;
+    cacheHasArtwork = LXNowPlayingInfoCache[MPMediaItemPropertyArtwork] != nil;
+    id duration = LXNowPlayingInfoCache[MPMediaItemPropertyPlaybackDuration];
+    if ([duration isKindOfClass:[NSNumber class]]) cacheDuration = duration.doubleValue;
+    cacheHasElapsed = [LXNowPlayingInfoCache[MPNowPlayingInfoPropertyElapsedPlaybackTime] isKindOfClass:[NSNumber class]];
+  }
+  BOOL cacheHasTitle = cacheTitle.length > 0;
+
+  NSDictionary *centerInfo = [MPNowPlayingInfoCenter defaultCenter].nowPlayingInfo;
+  NSString *centerTitle = [centerInfo[MPMediaItemPropertyTitle] isKindOfClass:[NSString class]]
+    ? centerInfo[MPMediaItemPropertyTitle] : nil;
+  NSString *centerArtist = [centerInfo[MPMediaItemPropertyArtist] isKindOfClass:[NSString class]]
+    ? centerInfo[MPMediaItemPropertyArtist] : nil;
+  NSNumber *centerRate = [centerInfo[MPNowPlayingInfoPropertyPlaybackRate] isKindOfClass:[NSNumber class]]
+    ? centerInfo[MPNowPlayingInfoPropertyPlaybackRate] : nil;
+  NSNumber *centerDuration = [centerInfo[MPMediaItemPropertyPlaybackDuration] isKindOfClass:[NSNumber class]]
+    ? centerInfo[MPMediaItemPropertyPlaybackDuration] : nil;
+  NSNumber *centerElapsed = [centerInfo[MPNowPlayingInfoPropertyElapsedPlaybackTime] isKindOfClass:[NSNumber class]]
+    ? centerInfo[MPNowPlayingInfoPropertyElapsedPlaybackTime] : nil;
+  BOOL centerHasArtwork = centerInfo[MPMediaItemPropertyArtwork] != nil;
+
+  NSDictionary *aether = LXCardWatchdogAetherSnapshot();
+  BOOL desiredPlaying = [aether[@"desiredPlaying"] isKindOfClass:[NSNumber class]]
+    ? [aether[@"desiredPlaying"] boolValue] : NO;
+  NSString *aetherState = [aether[@"engineState"] isKindOfClass:[NSString class]]
+    ? aether[@"engineState"] : nil;
+  BOOL aetherPaused = LXAetherSessionActive && [aetherState isEqualToString:@"paused"];
+  BOOL intentPaused = desiredPlaying && aetherPaused && !LXCardWatchdogInterruptionActive;
+  if (intentPaused) {
+    if (LXCardWatchdogIntentPausedSinceMs <= 0) LXCardWatchdogIntentPausedSinceMs = nowMs;
+  } else {
+    LXCardWatchdogIntentPausedSinceMs = 0;
+  }
+  BOOL intentPausedSustained = intentPaused &&
+    nowMs - LXCardWatchdogIntentPausedSinceMs >= 2000.0;
+
+  MPRemoteCommandCenter *commandCenter = [MPRemoteCommandCenter sharedCommandCenter];
+  BOOL commandsDrift = !commandCenter.playCommand.enabled ||
+    !commandCenter.pauseCommand.enabled ||
+    !commandCenter.togglePlayPauseCommand.enabled ||
+    !commandCenter.nextTrackCommand.enabled ||
+    !commandCenter.previousTrackCommand.enabled ||
+    !commandCenter.changePlaybackPositionCommand.enabled;
+  BOOL skipEnabled = commandCenter.skipForwardCommand.enabled ||
+    commandCenter.skipBackwardCommand.enabled;
+
+  NSMutableArray<NSString *> *drifts = [NSMutableArray array];
+  if (cacheHasTitle) {
+    if (centerInfo == nil || centerTitle.length == 0) {
+      [drifts addObject:@"info-missing"];
+    } else {
+      // 蓝牙布局 title=歌词行、artist=歌名行，两套都认，不误判换歌未更新。
+      BOOL titleOK = [centerTitle isEqualToString:cacheTitle] ||
+        (songLine.length > 0 && [centerTitle isEqualToString:songLine]) ||
+        (lyricLine.length > 0 && [centerTitle isEqualToString:lyricLine]);
+      if (!titleOK) [drifts addObject:@"title-mismatch"];
+      // artist 字段在本 App 是当前歌词行（歌手在标题行内）：只判缺失，
+      // 不判逐行相等，免得跟歌词时钟抢写。
+      if (cacheArtist.length > 0 && centerArtist.length == 0) [drifts addObject:@"artist-missing"];
+      if (cacheHasArtwork && !centerHasArtwork) [drifts addObject:@"artwork-missing"];
+      if (cacheDuration > 0 && (centerDuration == nil || fabs(centerDuration.doubleValue - cacheDuration) > 5.0)) {
+        [drifts addObject:@"duration-mismatch"];
+      }
+      if (cacheHasElapsed && centerElapsed == nil) [drifts addObject:@"elapsed-missing"];
+      if (centerDuration != nil && centerElapsed != nil &&
+          centerDuration.doubleValue > 0 && centerElapsed.doubleValue > centerDuration.doubleValue + 5.0) {
+        [drifts addObject:@"elapsed-overflow"];
+      }
+    }
+    // 速率只判符号：正=系统认在播、0=判暂停。倍速具体值由发布副本带，
+    // 在这里判精确值会跟 AE 的发布来回顶。
+    if (LXNowPlayingEnginePlaying && (centerRate == nil || centerRate.doubleValue <= 0)) {
+      [drifts addObject:@"rate-stale"];
+    }
+    if (!LXNowPlayingEnginePlaying && !desiredPlaying &&
+        LXNowPlayingState == MPNowPlayingPlaybackStatePaused &&
+        centerRate != nil && centerRate.doubleValue > 0) {
+      [drifts addObject:@"rate-should-be-zero"];
+    }
+    // 发布过期：本中心最近真发距今 >15s（自检曾停在 183s 前、卡片已被
+    // 系统撤下）。AE 健康时它自己也在发，但本中心补发同内容无害且是
+    // 唯一能把「系统已撤卡」拉回来的动作；15s 节流防双写刷屏。
+    BOOL publishStale = LXNowPlayingLastPublishAtMs <= 0 ||
+      nowMs - LXNowPlayingLastPublishAtMs > LXCardWatchdogStalePublishMs;
+    if (publishStale && nowMs - LXCardWatchdogLastStaleFixAtMs >= LXCardWatchdogStalePublishMs) {
+      [drifts addObject:@"publish-stale"];
+    }
+  } else if (infoCount == 0 && (LXNowPlayingEnginePlaying || desiredPlaying) &&
+             nowMs - LXCardWatchdogLastCacheEmptyProbeAtMs >= 5000.0) {
+    // 缓存空但引擎/意图在播：本地无信息可发（写 nil 只会打空卡片），
+    // 只能探针让 JS 重发元数据把缓存建回来。5s 限频，免得每拍记一次纠正。
+    [drifts addObject:@"cache-empty"];
+  }
+  if (intentPausedSustained) [drifts addObject:@"intent-paused"];
+  if (commandsDrift) [drifts addObject:@"commands-drift"];
+  if (skipEnabled) [drifts addObject:@"skip-enabled"];
+  if (drifts.count == 0) return;
+
+  // 节流：距上次纠正太近先记下不动作，下一拍（3s）或下个 poke 再纠；
+  // intent-paused 有自己的 5s 间隔，不被普通纠正饿死。
+  BOOL onlyIntent = drifts.count == 1 && [drifts.firstObject isEqualToString:@"intent-paused"];
+  if (!onlyIntent && LXCardWatchdogLastFixAtMs > 0 &&
+      nowMs - LXCardWatchdogLastFixAtMs < LXCardWatchdogFixMinIntervalMs) return;
+
+  NSMutableArray<NSString *> *actions = [NSMutableArray array];
+  BOOL intentRecoverSent = NO;
+  if ([drifts containsObject:@"intent-paused"] &&
+      nowMs - LXCardWatchdogLastIntentRecoverAtMs >= LXCardWatchdogIntentRecoverMinIntervalMs) {
+    intentRecoverSent = YES;
+    LXCardWatchdogLastIntentRecoverAtMs = nowMs;
+    LXCardWatchdogIntentPausedSinceMs = 0;
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"LXAetherWatchdogRecover" object:nil];
+    [actions addObject:@"ae-play"];
+  }
+  if (commandsDrift || skipEnabled) {
+    // 只纠 enabled 不摘 target：AE 接管时 target 归 AE 会话，摘了按钮变灰；
+    // enabled 是共享中心的展示开关，写回期望值（上下首开、skip 关）即可。
+    commandCenter.playCommand.enabled = YES;
+    commandCenter.pauseCommand.enabled = YES;
+    commandCenter.togglePlayPauseCommand.enabled = YES;
+    commandCenter.nextTrackCommand.enabled = YES;
+    commandCenter.previousTrackCommand.enabled = YES;
+    commandCenter.changePlaybackPositionCommand.enabled = YES;
+    commandCenter.skipForwardCommand.enabled = NO;
+    commandCenter.skipBackwardCommand.enabled = NO;
+    LXBeginReceivingRemoteControlEvents();
+    [actions addObject:@"commands"];
+  }
+  if ([drifts containsObject:@"cache-empty"]) {
+    LXCardWatchdogLastCacheEmptyProbeAtMs = nowMs;
+    [[NSNotificationCenter defaultCenter] postNotificationName:LXNowPlayingTruthProbeNotificationName object:nil];
+    [actions addObject:@"probe-js"];
+  }
+  BOOL needsPublish = cacheHasTitle &&
+    ([drifts containsObject:@"info-missing"] || [drifts containsObject:@"title-mismatch"] ||
+     [drifts containsObject:@"artist-missing"] || [drifts containsObject:@"artwork-missing"] ||
+     [drifts containsObject:@"duration-mismatch"] || [drifts containsObject:@"elapsed-missing"] ||
+     [drifts containsObject:@"elapsed-overflow"] || [drifts containsObject:@"rate-stale"] ||
+     [drifts containsObject:@"rate-should-be-zero"] || [drifts containsObject:@"publish-stale"] ||
+     intentRecoverSent);
+  if (needsPublish) {
+    if (LXNowPlayingEnginePlaying || desiredPlaying) LXActivateAudioSessionForPlayback();
+    LXRefreshNowPlayingElapsedBaselineFromClock();
+    LXNowPlayingForcePublish = YES;
+    LXApplyNowPlayingInfo();
+    if ([drifts containsObject:@"publish-stale"]) LXCardWatchdogLastStaleFixAtMs = nowMs;
+    [actions addObject:@"force-publish"];
+  }
+  if (actions.count == 0) return;
+  LXCardWatchdogRecordFix([drifts componentsJoinedByString:@"+"],
+                          [actions componentsJoinedByString:@"+"] , nowMs);
+}
+
 static void LXReconcileNowPlayingCardNow(void) {
   if (![NSThread isMainThread]) {
     dispatch_async(dispatch_get_main_queue(), ^{ LXReconcileNowPlayingCardNow(); });
     return;
   }
+  // 统一看门狗先复核一遍（含取链中尚无卡片、AE 意图落 paused、skip 被
+  // 打开这些旧 reconcile 看不见的格），旧收敛逻辑随后作兜底。
+  LXCardWatchdogCheck(@"tick");
   BOOL hasInfo = NO;
   @synchronized (LXLyricLock()) { hasInfo = LXNowPlayingInfoCache.count > 0; }
   if (!hasInfo) {
@@ -1685,6 +1976,7 @@ static void LXReportNowPlayingEngineTruthFromLifecycle(void) {
 }
 
 static void LXClearNowPlayingInfo(void) {
+  LXStopCardWatchdog(@"clear");
   @synchronized (LXLyricLock()) {
     NSLog(@"###LXNowPlaying### clear wasState=%ld wasInfo=%lu session=%d",
           (long)LXNowPlayingState, (unsigned long)LXNowPlayingInfoCache.count, LXNowPlayingHasPlaybackSession ? 1 : 0);
@@ -1767,9 +2059,15 @@ static void LXHandleTrackPlayerLifecycleNotification(NSNotification *notificatio
   }
 
   if ([event isEqualToString:@"destroy"]) {
+    LXStopCardWatchdog(@"destroy");
     LXNowPlayingHasPlaybackSession = NO;
     LXClearNowPlayingInfo();
     return;
+  }
+  // 起播/暂停/加载/seek 落地后立即复核卡片，不等 3s 节拍（poke 自带合并）。
+  if ([event isEqualToString:@"state"] || [event isEqualToString:@"seek"] ||
+      [event isEqualToString:@"seeked"]) {
+    LXCardWatchdogPoke(isAether ? @"ae-state" : @"lifecycle");
   }
   if ([event isEqualToString:@"reset"]) {
     // reset = 换歌中途（RNTP/nativeFlac），会话仍在：不清缓存/中心，
@@ -1845,6 +2143,15 @@ static void LXHandleNowPlayingInterruptionBegan(void) {
 }
 
 static void LXRegisterTrackPlayerLifecycleObserver(void) {
+  // AE seek 落地不产生 state 生命周期事件，Swift 单独发 poke 通知：
+  // seek 后卡片已播基线/速率立刻复核，不等节拍。
+  static id lxCardWatchdogPokeObserver = nil;
+  if (lxCardWatchdogPokeObserver == nil) {
+    lxCardWatchdogPokeObserver = [[NSNotificationCenter defaultCenter] addObserverForName:@"LXCardWatchdogPoke" object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification * _Nonnull note) {
+      NSString *pokeReason = [note.userInfo[@"reason"] isKindOfClass:[NSString class]] ? note.userInfo[@"reason"] : @"poke";
+      LXCardWatchdogPoke(pokeReason);
+    }];
+  }
   if (LXTrackPlayerLifecycleObserver == nil) {
     LXTrackPlayerLifecycleObserver = [[NSNotificationCenter defaultCenter] addObserverForName:LXTrackPlayerLifecycleNotificationName object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification * _Nonnull note) {
       LXHandleTrackPlayerLifecycleNotification(note);
@@ -1937,7 +2244,14 @@ static void LXRegisterTrackPlayerLifecycleObserver(void) {
   if (LXNowPlayingInterruptionObserver == nil) {
     LXNowPlayingInterruptionObserver = [[NSNotificationCenter defaultCenter] addObserverForName:AVAudioSessionInterruptionNotification object:[AVAudioSession sharedInstance] queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification * _Nonnull note) {
       NSNumber *typeValue = [note.userInfo[AVAudioSessionInterruptionTypeKey] isKindOfClass:[NSNumber class]] ? note.userInfo[AVAudioSessionInterruptionTypeKey] : nil;
-      if (typeValue == nil || typeValue.unsignedIntegerValue != AVAudioSessionInterruptionTypeBegan) return;
+      if (typeValue == nil) return;
+      if (typeValue.unsignedIntegerValue == AVAudioSessionInterruptionTypeEnded) {
+        LXCardWatchdogInterruptionActive = NO;
+        LXCardWatchdogPoke(@"interruption-ended");
+        return;
+      }
+      if (typeValue.unsignedIntegerValue != AVAudioSessionInterruptionTypeBegan) return;
+      LXCardWatchdogInterruptionActive = YES;
       LXHandleNowPlayingInterruptionBegan();
     }];
   }
@@ -2075,6 +2389,8 @@ static void LXSetNowPlayingInfo(NSDictionary *metadata) {
     if (isNewSong || [UIApplication sharedApplication].applicationState != UIApplicationStateActive) {
       LXForceNowPlayingCardRepaint();
     }
+    // 切歌（含自然下一首）新身份落地后立即复核：中心还停在旧歌就强制重发。
+    if (isNewSong) LXCardWatchdogPoke(@"new-song");
   }
 }
 
@@ -6651,7 +6967,32 @@ RCT_REMAP_METHOD(pauseNowPlaying, pauseNowPlaying:(NSDictionary *)options resolv
 
 RCT_REMAP_METHOD(stopNowPlaying, stopNowPlaying:(NSDictionary *)options resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
   dispatch_async(dispatch_get_main_queue(), ^{
+    // 真停止播放：看门狗停，不再把卡片拉回来（暂停不走这里）。
+    LXStopCardWatchdog(@"stop");
     LXSetNowPlayingPlaybackState(MPNowPlayingPlaybackStateStopped, options);
+    resolve(nil);
+  });
+}
+
+// 统一卡片看门狗桥：JS 取链开始启动，暂停/恢复/seek 后 poke 立即复核，
+// 停止播放 stop。原生侧节拍与纠正见 LXCardWatchdogCheck。
+RCT_REMAP_METHOD(startCardWatchdog, startCardWatchdog:(NSString *)reason resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
+  dispatch_async(dispatch_get_main_queue(), ^{
+    LXStartCardWatchdog(reason ?: @"js");
+    resolve(nil);
+  });
+}
+
+RCT_REMAP_METHOD(stopCardWatchdog, stopCardWatchdog:(NSString *)reason resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
+  dispatch_async(dispatch_get_main_queue(), ^{
+    LXStopCardWatchdog(reason ?: @"js");
+    resolve(nil);
+  });
+}
+
+RCT_REMAP_METHOD(pokeCardWatchdog, pokeCardWatchdog:(NSString *)reason resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
+  dispatch_async(dispatch_get_main_queue(), ^{
+    LXCardWatchdogPoke(reason ?: @"js");
     resolve(nil);
   });
 }
@@ -6707,6 +7048,19 @@ RCT_REMAP_METHOD(getCardDiagnostics, getCardDiagnosticsWithResolver:(RCTPromiseR
       if ([snapshot isKindOfClass:[NSDictionary class]]) out[@"aether"] = snapshot;
     }
     out[@"aetherSessionActive"] = @(LXAetherSessionActive);
+    // 统一看门狗状态（自检页一行定量：启动/最近复核/最近纠正/次数）
+    out[@"watchdogActive"] = @(LXCardWatchdogActive);
+    out[@"watchdogStartReason"] = LXCardWatchdogStartReason ?: @"";
+    out[@"watchdogStartedAgoMs"] = LXCardWatchdogStartedAtMs > 0 ? @(nowMs - LXCardWatchdogStartedAtMs) : @(-1);
+    out[@"watchdogLastCheckAgoMs"] = LXCardWatchdogLastCheckAtMs > 0 ? @(nowMs - LXCardWatchdogLastCheckAtMs) : @(-1);
+    out[@"watchdogFixCount"] = @(LXCardWatchdogFixCount);
+    out[@"watchdogLastFixAgoMs"] = LXCardWatchdogLastFixAtMs > 0 ? @(nowMs - LXCardWatchdogLastFixAtMs) : @(-1);
+    out[@"watchdogLastFixReason"] = LXCardWatchdogLastFixReason ?: @"";
+    out[@"watchdogLastFixAction"] = LXCardWatchdogLastFixAction ?: @"";
+    MPRemoteCommandCenter *diagCommandCenter = [MPRemoteCommandCenter sharedCommandCenter];
+    out[@"watchdogNextEnabled"] = @(diagCommandCenter.nextTrackCommand.enabled);
+    out[@"watchdogPrevEnabled"] = @(diagCommandCenter.previousTrackCommand.enabled);
+    out[@"watchdogSkipEnabled"] = @(diagCommandCenter.skipForwardCommand.enabled || diagCommandCenter.skipBackwardCommand.enabled);
     out[@"appVersion"] = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"";
     resolve(out);
   });
