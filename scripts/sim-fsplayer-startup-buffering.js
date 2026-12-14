@@ -66,6 +66,9 @@ has(progress, /getLyricClockCompensationMs = \(\) => -getLyricOffsetMs\(\)/, '�
 lacks(progress, /100 - getLyricOffsetMs/, '逐字补偿还写死100')
 const vertical = read('src/screens/PlayDetail/Vertical/Lyric.tsx')
 lacks(vertical, /100 - getLyricOffsetMs/, '点歌词行补偿还写死100')
+const offsetSetting = read('src/screens/PlayDetail/components/SettingPopup/settings/SettingLyricOffset.tsx')
+has(offsetSetting, /toFixed\(2\)/, '偏移开关不是0.00秒格式')
+has(offsetSetting, /step=\{10\}/, '偏移步进不是0.01秒')
 
 if (reasons.length) {
   console.error('FAIL sim-fsplayer-startup-buffering')
