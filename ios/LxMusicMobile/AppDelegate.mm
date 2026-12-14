@@ -5149,7 +5149,7 @@ RCT_EXPORT_MODULE();
           session.outputLatency * 1000.0, session.IOBufferDuration * 1000.0,
           self.sourceNode != nil ? self.sourceNode.outputPresentationLatency * 1000.0 : -1,
           self.sampleRate,
-          self.engine != nil ? self.engine.outputNode.outputFormat.sampleRate : -1,
+          self.engine != nil ? [[self.engine.outputNode outputFormatForBus:0] sampleRate] : -1,
           (double)self.currentRate);
   }
   self.watchdogPositionSeconds = correctedPosition;
@@ -5908,7 +5908,7 @@ RCT_REMAP_METHOD(getPositionStamped, getStreamPositionStampedWithResolver:(RCTPr
       @"sourceFrameDiffMs": @(self.watchdogLastSourceFrameDiffMs),
       @"blockFrames": @(_renderMapBlockFrames.load(std::memory_order_acquire)),
       @"sampleRate": @(self.sampleRate),
-      @"hardwareRate": @(self.engine != nil ? self.engine.outputNode.outputFormat.sampleRate : -1),
+      @"hardwareRate": @(self.engine != nil ? [[self.engine.outputNode outputFormatForBus:0] sampleRate] : -1),
       @"rate": @(self.currentRate),
       @"corrections": @(self.watchdogCorrectionCount),
     };
