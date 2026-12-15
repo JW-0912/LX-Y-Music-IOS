@@ -188,7 +188,9 @@ export async function pushHomeScreen() {
 }
 
 export function pushPlayDetailScreen(componentId: string) {
-  if (!startPush(COMPONENT_IDS.playDetail)) return
+  // recoverStaleTop：能点到播放栏说明播放详情页必然不在栈顶，账本里若残留
+  // playDetail 在栈顶（pop 事件丢失），清残留放行，不再静默吞点击。
+  if (!startPush(COMPONENT_IDS.playDetail, { recoverStaleTop: true })) return
   // 未载入任何歌曲时不打开播放详情页，避免空状态导致卡死
   if (!playerState.playMusicInfo.musicInfo) {
     endPush(COMPONENT_IDS.playDetail)

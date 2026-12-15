@@ -55,7 +55,7 @@ export default memo(({ componentId, similarSongs: initialSimilarSongs }: { compo
               onListUpdate={handleListUpdate}
             />
           </View>
-          <PlayerBar />
+          <PlayerBar componentId={componentId} />
         </View>
       </LandscapeCentered>
     </PageContent>

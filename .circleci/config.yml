@@ -28,4 +28,6 @@ workflows:
       - build-ios:
           filters:
             branches:
-              only: prototype-fsplayer
+              only:
+                - prototype-fsplayer
+                - prototype-fsplayer-amll

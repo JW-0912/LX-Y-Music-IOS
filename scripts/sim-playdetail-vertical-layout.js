@@ -275,26 +275,25 @@ const MEASURED = {
 
   const lineOf = (src, name) => {
     const at = src.indexOf(`const ${name} = useMemo`)
-    return at < 0 ? '' : src.slice(at, src.indexOf('\n', at))
+    return at < 0 ? '' : src.slice(at, at + 220)
   }
   const contract = (src) => {
     const out = []
-    const prev = lineOf(src.mini, 'prevStyle')
-    const cur = lineOf(src.mini, 'contentStyle')
-    const sub = lineOf(src.mini, 'subLineStyle')
+    const row = lineOf(src.mini, 'rowStyle')
+    const cur = lineOf(src.mini, 'currentRowStyle')
     const trans = lineOf(src.mini, 'translationStyle')
     const gapImpl = Number(/const LINE_GAP_NORMAL = (\d+)/.exec(src.mini)?.[1])
-    out.push({ name: 'prev 行样式不带 marginTop（带 = 间隙又落回块顶）', ok: prev.length > 0 && !/marginTop/.test(prev) })
-    out.push({ name: '当前行样式带 marginTop', ok: /marginTop: lineGap/.test(cur) })
-    out.push({ name: '下一行样式带 marginTop', ok: /marginTop: lineGap/.test(sub) })
+    // 弹簧五行窗口（2026-12-16）：槽高恒定、容器定高裁剪、translateY 弹簧，
+    // 间隙由槽高统一给，不再靠每行 marginTop（旧 marginTop 挂法契约退役）。
+    out.push({ name: '迷你歌词弹簧五行窗口+定高裁剪（overflow hidden）', ok: /activeLine - 2/.test(src.mini) && /overflow: 'hidden'/.test(src.mini) && /Animated\.spring\(translateY/.test(src.mini) })
+    out.push({ name: '槽高恒定含行距（间隙等距不靠 marginTop）', ok: /const slotHeight = neighborLineHeight \+ lineGap/.test(src.mini) && /const windowHeight = showNeighbor \? slotHeight \* 3 - lineGap/.test(src.mini) })
     out.push({ name: '翻译行样式带 marginTop', ok: /marginTop: lineGap/.test(trans) })
-    out.push({ name: 'JSX 里 prev 行用 prevStyle（有歌词 + 空占位两处）', ok: (src.mini.match(/style=\{prevStyle\}/g) || []).length >= 2 })
-    out.push({ name: 'JSX 里当前行用 contentStyle、次级行用 subLineStyle、翻译行用 translationStyle', ok: /style=\{contentStyle\}/.test(src.mini) && /style=\{subLineStyle\}/.test(src.mini) && /style=\{translationStyle\}/.test(src.mini) })
+    out.push({ name: 'JSX 行样式用 rowStyle/currentRowStyle/translationStyle', ok: /currentRowStyle : rowStyle/.test(src.mini) && /style=\{translationStyle\}/.test(src.mini) })
     out.push({ name: `模型行距与实现一致（实现 ${gapImpl} / 模型 ${LINE_GAP}）`, ok: gapImpl === LINE_GAP })
     out.push({ name: 'SongInfo 歌名块已上移（marginBottom 30）且小屏仍有独立 override', ok: /marginBottom: 30,/.test(src.song) && /isSmallWindow && \{ marginTop: 8, marginBottom: 4 \}/.test(src.song) })
     // 2026-12-13 封面/信息上下跳修复：每行定死 lineHeight + 封面与实测高度解耦
-    out.push({ name: '迷你歌词四行样式都定死 lineHeight（prev/当前/下一行/翻译）', ok: [prev, cur, sub, trans].every(l => /lineHeight:/.test(l)) })
-    out.push({ name: '翻译行有才渲染、无空白占位行（间隙等距，用户亲定）', ok: /translationLine \? \(/.test(src.mini) && !/translationLine \?\? BLANK/.test(src.mini) })
+    out.push({ name: '迷你歌词三行样式都定死 lineHeight（相邻/当前/翻译）', ok: [row, cur, trans].every(l => /lineHeight:/.test(l)) })
+    out.push({ name: '翻译行有才渲染、无空白占位行（间隙等距，用户亲定）', ok: /isCurrent && translationLine \? \(/.test(src.mini) && !/translationLine \?\? BLANK/.test(src.mini) })
     out.push({ name: '信息区无定高/无底部预留（歌词贴近操作区，用户亲定）', ok: !/height: reservedInfoHeight/.test(src.vertical) })
     out.push({ name: '翻译高从徽标↔歌词间距扣回（总高不变、歌名/下一行不跳）', ok: /translationCompensation/.test(src.mini) && /containerMarginTop = 8 - translationCompensation/.test(src.mini) && /marginTop: containerMarginTop/.test(src.mini) })
     out.push({ name: '封面上限不扣呼吸间距（剩余全给大封面）', ok: /return Math\.max\(0, freeSpace\)/.test(src.vertical) })
@@ -310,16 +309,16 @@ const MEASURED = {
   for (const r of contract(SRC)) check(r.name, r.ok)
 
   const tampers = [
-    { label: '① marginTop 挪回 prev（这次修的 bug 复发）', file: 'mini', from: 'const prevStyle = useMemo<StyleProp<TextStyle>>(() => ({ textAlign, lineHeight: neighborLineHeight }), [textAlign, neighborLineHeight])', to: 'const prevStyle = useMemo<StyleProp<TextStyle>>(() => ({ textAlign, marginTop: lineGap, lineHeight: neighborLineHeight }), [textAlign, lineGap, neighborLineHeight])' },
-    { label: '② prev 行改回 subLineStyle', file: 'mini', from: 'style={prevStyle}', to: 'style={subLineStyle}' },
-    { label: '③ 次级行样式丢掉 marginTop（下一行间隙消失）', file: 'mini', from: 'const subLineStyle = useMemo<StyleProp<TextStyle>>(() => ({ textAlign, marginTop: lineGap, lineHeight: neighborLineHeight }), [textAlign, lineGap, neighborLineHeight])', to: 'const subLineStyle = useMemo<StyleProp<TextStyle>>(() => ({ textAlign, lineHeight: neighborLineHeight }), [textAlign, neighborLineHeight])' },
+    { label: '① 弹簧窗口退回硬跳（Animated.spring 没了）', file: 'mini', from: 'Animated.spring(translateY', to: 'Animated.timing(translateY' },
+    { label: '② 定高裁剪去掉（五行全露）', file: 'mini', from: "overflow: 'hidden'", to: "overflow: 'visible'" },
+    { label: '③ 槽高丢掉行距（间隙消失）', file: 'mini', from: 'const slotHeight = neighborLineHeight + lineGap', to: 'const slotHeight = neighborLineHeight' },
     { label: '④ 实现行距改成 16 而模型没跟（模型与实现脱钩）', file: 'mini', from: 'const LINE_GAP_NORMAL = 12', to: 'const LINE_GAP_NORMAL = 16' },
     { label: '⑤ 歌名块 marginBottom 退回 10（本次需求被回滚）', file: 'song', from: 'marginBottom: 30,', to: 'marginBottom: 10,' },
-    { label: '⑥ prev 行丢掉 lineHeight（行高又随歌词内容浮动）', file: 'mini', from: 'const prevStyle = useMemo<StyleProp<TextStyle>>(() => ({ textAlign, lineHeight: neighborLineHeight }), [textAlign, neighborLineHeight])', to: 'const prevStyle = useMemo<StyleProp<TextStyle>>(() => ({ textAlign }), [textAlign])' },
+    { label: '⑥ 相邻行丢掉 lineHeight（行高又随歌词内容浮动）', file: 'mini', from: 'const rowStyle = useMemo<StyleProp<TextStyle>>(', to: 'const rowStyleX = useMemo<StyleProp<TextStyle>>(' },
     { label: '⑦ 封面上限改回扣实测 infoHeight（封面又跟着跳）', file: 'vertical', from: 'const freeSpace = picPageHeight - containerPaddingH - paddingBottom - reservedInfoHeight', to: 'const freeSpace = picPageHeight - containerPaddingH - paddingBottom - infoHeight' },
     { label: '⑭ 封面上限加回呼吸间距扣减（大封面又被压小）', file: 'vertical', from: 'return Math.max(0, freeSpace)', to: 'return Math.max(0, freeSpace - 32)' },
     { label: '⑧ 歌名 lineHeight 改成写死数值（与字号缩放脱钩）', file: 'song', from: 'lineHeight: getFixedLineHeight(30)', to: 'lineHeight: 36' },
-    { label: '⑨ 翻译行改回恒渲染（空白占位行回来、间隙又变大）', file: 'mini', from: 'translationLine ? (', to: 'true ? (' },
+    { label: '⑨ 翻译行改回恒渲染（空白占位行回来、间隙又变大）', file: 'mini', from: 'isCurrent && translationLine ? (', to: 'true ? (' },
     { label: '⑪ 信息区加回定高（底部预留回来、歌词又隔操作区一大块）', file: 'vertical', from: 'marginTop: containerPaddingH }]}>', to: 'marginTop: containerPaddingH, height: reservedInfoHeight - containerPaddingH }]}>' },
     { label: '⑫ 翻译补偿去掉（翻译出现时歌名被顶着跳）', file: 'mini', from: 'const containerMarginTop = 8 - translationCompensation', to: 'const containerMarginTop = 8' },
     { label: '⑬ 封面倍率改小（封面缩小）', file: 'pic', from: 'baseSize * (coverSize / 100) * 1.1', to: 'baseSize * (coverSize / 100) * 1.0' },

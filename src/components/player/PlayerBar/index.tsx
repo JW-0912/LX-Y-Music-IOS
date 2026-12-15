@@ -11,7 +11,6 @@ import { createStyle, isIOS26_2OrAbove } from '@/utils/tools'
 import { useTheme } from '@/store/theme/hook'
 import { useSettingValue } from '@/store/setting/hook'
 import { navigations } from '@/navigation'
-import { PLAY_DETAIL_SCREEN } from '@/navigation/screenNames'
 import commonState from '@/store/common/state'
 import { useSafeAreaBottom, useScreenCovered, useAppActive } from '@/store/common/hook'
 import { usePlayerMusicInfo } from '@/store/player/hook'
@@ -34,7 +33,6 @@ export default memo(({ componentId, isHome = false }: { componentId?: string, is
   const isHorizontalMode = useHorizontalMode()
   const theme = useTheme()
   const musicInfo = usePlayerMusicInfo()
-  const navigatingRef = useRef(false)
   const safeAreaBottom = useSafeAreaBottom()
 
   // 纯玻璃（不跟随主题色）：磨砂覆层走原生中性色，浓度由 theme.glassOpacity 驱动；
@@ -68,18 +66,16 @@ export default memo(({ componentId, isHome = false }: { componentId?: string, is
 
   const handleNavigate = useCallback(() => {
     if (!musicInfo.id) return
-    // 防重入：动画进行中忽略连续点击，避免 PlayDetail 被反复压栈导致界面卡死。
-    if (navigatingRef.current) return
+    // 防重入只留导航层 pendingPushes 一把锁（pop 时释放 + 800ms 兜底）。
+    // 原先这里还有一把本地 600ms 锁且 pop 不释放：进详情页快速返回再点，
+    // 必在窗口内被静默吞掉（偶发点了没反应）。本地锁已删。
+    // push 目标用本屏自己的 componentId，不取账本栈顶：栈顶残留已 pop 的
+    // 页面时 push 失效 id 被静默吞掉，同样是点了没反应。未传时才回退账本。
     const ids = commonState.componentIds
-    // 若顶层已是播放详情页，不再重复 push。
-    if (ids.length && String(ids[ids.length - 1]?.name) === PLAY_DETAIL_SCREEN) return
-    navigatingRef.current = true
-    const currentComponentId = ids[ids.length - 1]?.id
-    navigations.pushPlayDetailScreen(String(currentComponentId))
-    setTimeout(() => {
-      navigatingRef.current = false
-    }, 600)
-  }, [musicInfo.id])
+    const targetId = componentId ?? ids[ids.length - 1]?.id
+    if (!targetId) return
+    navigations.pushPlayDetailScreen(String(targetId))
+  }, [musicInfo.id, componentId])
 
   const playerComponent = useMemo(
     () => {
@@ -120,7 +116,7 @@ export default memo(({ componentId, isHome = false }: { componentId?: string, is
             onLayout={(e) => { setMiniPlayerHeight(e.nativeEvent.layout.height) }}
           >
             <LiquidGlass glassOpacity={glassOpacity} dark={theme.isDark} liquid={liquidGlassOn} paused={glassPaused} style={{ borderRadius: designRadius.glass }} />
-            <TouchableOpacity style={styles.left} onPress={handleNavigate} activeOpacity={0.8}>
+            <TouchableOpacity style={styles.left} onPress={handleNavigate} activeOpacity={0.8} hitSlop={{ top: 7, bottom: 7, left: 12, right: 0 }}>
               <Pic />
               <View style={styles.center}>
                 <Title />

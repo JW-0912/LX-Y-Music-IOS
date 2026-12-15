@@ -228,8 +228,11 @@ export const createEqualizerGainsRecord = (gains?: readonly number[]) => {
   return result
 }
 
-export const normalizeEqualizerGain = (gain: number) => Math.round(gain * 10) / 10
-export const normalizeConvolutionGain = (gain: number) => Math.min(50, Math.max(0, Math.round(gain)))
+// 脏预设防线：缺字段/旧格式读出的 undefined、NaN、极端值一律收敛到
+// 滑杆范围 ±15dB，NaN 绝不能流到原生 Int16 转换（运行时陷阱闪退）。
+export const normalizeEqualizerGain = (gain: number) =>
+  Number.isFinite(gain) ? Math.min(15, Math.max(-15, Math.round(gain * 10) / 10)) : 0
+export const normalizeConvolutionGain = (gain: number) => Number.isFinite(gain) ? Math.min(50, Math.max(0, Math.round(gain))) : 0
 
 export const hasEnabledEqualizerGains = (gains: readonly number[]) => {
   return gains.some(gain => normalizeEqualizerGain(gain) != 0)

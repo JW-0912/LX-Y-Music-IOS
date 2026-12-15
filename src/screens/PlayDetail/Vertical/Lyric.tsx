@@ -92,13 +92,25 @@ const LrcLine = memo(
     // 造成抖动且实测高度与累计偏移基准不一致、高亮行偏离中心。
     const words = wordsByIndex[lineNum] ?? null
 
+    // AMLL 层次（用户 2026-12-16 亲定加模糊）：非当前行按距当前行距离
+    // 逐级变淡 + 文本阴影伪模糊 + 轻微缩小，当前行居中 50% 全亮。
+    // 距离变化只影响距当前行 6 行内的行（memo 比较器同口径放行）。
+    const dist = Math.abs(activeLine - lineNum)
+    const amllOpacity = [1, 0.55, 0.38, 0.26, 0.18, 0.13, 0.1][Math.min(dist, 6)]
+    const amllScale = [1, 0.96, 0.93, 0.9, 0.88, 0.86, 0.85][Math.min(dist, 6)]
+    const amllBlur = [0, 1.5, 3, 4.5, 6, 7.5, 9][Math.min(dist, 6)]
     const colors = useMemo(() => {
-      // 不透明度恒定 1：激活/非激活只靠颜色区分。原先非激活 0.8、激活 1，
-      // 换行瞬间整行亮度跳一截，就是多版「歌词闪」的来源之一（用户 2026-12-11 指出）。
       return isActive
         ? ([theme.isDark ? theme['c-font'] : theme['c-primary-font-active'], theme['c-primary-alpha-200'], 1] as const)
-        : ([theme['c-450'], theme['c-400'], 1] as const)
-    }, [isActive, theme])
+        : ([theme['c-450'], theme['c-400'], amllOpacity] as const)
+    }, [isActive, theme, amllOpacity])
+    const blurStyle = amllBlur > 0
+      ? {
+          textShadowColor: theme['c-450'],
+          textShadowOffset: { width: 0, height: 0 },
+          textShadowRadius: amllBlur,
+        }
+      : null
 
     // 行布局（字号/字重/行高）与激活状态解耦：激活行仅靠颜色高亮，不再放大加粗。
     // 否则切行瞬间文字变宽 → 换行数变化 → 行高突变，FlatList 重布局 + 回正滚动叠加
@@ -119,7 +131,7 @@ const LrcLine = memo(
         accessibilityRole="button"
         accessibilityLabel={line.text || undefined}
       >
-        <View style={[styles.line, isSmallWindow && { paddingTop: 6, paddingBottom: 6 }]} onLayout={handleLayout}>
+        <View style={[styles.line, isSmallWindow && { paddingTop: 6, paddingBottom: 6 }, { transform: [{ scale: amllScale }], opacity: amllOpacity }]} onLayout={handleLayout}>
           {words
             ? (
               <KaraokeLyric
@@ -129,6 +141,7 @@ const LrcLine = memo(
                   lineHeight,
                   fontWeight: '400',
                   opacity: colors[2],
+                  ...blurStyle,
                 }}
                 words={words}
                 lineTime={line.time}
@@ -145,6 +158,7 @@ const LrcLine = memo(
                   textAlign,
                   lineHeight,
                   fontWeight: '400',
+                  ...blurStyle,
                 }}
                 textBreakStrategy="simple"
                 color={colors[0]}
@@ -180,10 +194,13 @@ const LrcLine = memo(
     )
   },
   (prevProps, nextProps) => {
+    const prevDist = Math.abs(prevProps.activeLine - prevProps.lineNum)
+    const nextDist = Math.abs(nextProps.activeLine - nextProps.lineNum)
     return (
       prevProps.line === nextProps.line &&
-      prevProps.activeLine != nextProps.lineNum &&
-      nextProps.activeLine != nextProps.lineNum &&
+      // AMLL 逐级模糊/变淡：距当前行 6 行内距离变化必须重渲染，
+      // 6 行外恒为最淡最糊一档，距离再变也无需重渲染。
+      (prevDist === nextDist || (prevDist > 6 && nextDist > 6)) &&
       prevProps.onPress === nextProps.onPress &&
       prevProps.wordsByIndex === nextProps.wordsByIndex &&
       // onLayout 引用稳定（useCallback），无需比较；isSmallWindow 变化时必须放行更新，
@@ -439,15 +456,11 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
     if (i < 0 || i >= lyricLines.length) i = 0
     // 预滚动：下一行亮起前 120ms 就把滚动目标切到下一行，弹簧提前出发，
     // 而不是亮起后才开始滑（弹簧到达中心约需 0.5~1s，快段一行只有约 0.9s，
-    // 亮起才出发等于整行都在移动中、还没停稳就被下一行顶走）。高亮本身仍由
-    // ticker 在开口时刻切换，不提前。
-    // 时刻换算（录屏逐帧实测修正）：audioClock = 引擎位置 - (100 - 偏移)，
-    // ticker 在引擎位置 = 下一行 time - 偏移 时亮行，换到 audioClock 基准
-    // 恒为「下一行 time - 100」，与用户偏移设置无关。此前公式写成
-    // time - (100 - 偏移) - 120，默认偏移下只提前 20ms（实测滚动只比高亮
-    // 早 1 帧），120ms 预滚动等于没生效；正确阈值 = time - 100 - 120。
+    // 亮起才出发等于整行都在移动中、还没停稳就被下一行顶走）。高亮本身仍在
+    // 开口时刻切换，不提前。整行/逐字/滚动已统一吃 audioClock（锚点含偏移），
+    // 下一行亮起时刻在 audioClock 基准就是 nextLine.time，阈值直接减 120。
     const nextLine = lyricLines[i + 1]
-    if (nextLine && t >= nextLine.time - 220) i += 1
+    if (nextLine && t >= nextLine.time - 120) i += 1
     const continuousOffset = lyricScrollLayoutRef.current.getTargetOffsetPrecise(i, listHeight, lyricLines, 0.5, paddingV, 0, false)
     if (i !== lastContinuousIndexRef.current) {
       lastContinuousIndexRef.current = i

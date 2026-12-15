@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import Lyric, { type Lines } from 'lrc-file-parser'
 import { getPosition } from '@/plugins/player'
 import playerState from '@/store/player/state'
+import { audioClock } from '@/core/player/audioClock'
 import settingState from '@/store/setting/state'
 import LxLyricPlayer, { type LxLyricWord } from '@/plugins/lxLyricPlayer'
 export type Line = Lines[number]
@@ -40,12 +41,13 @@ export const applyLyricOffset = () => {
   const delta = adjust - appliedAdjustMs
   appliedAdjustMs = adjust
   if (!lrcTools.lrc || delta === 0) return
-  // 偏移两路统一：整行 ticker offset 与逐字 getLyricOffsetMs() 同值，
-  // 不再额外挪 audioClock 锚点（旧写法逐字吃双份、改完没明显变化）。
-  ;(lrcTools.lrc as any).offset = getLyricOffsetMs()
-  void getPosition().then(p => {
-    try { anchorLyric((p ?? playerState.progress.nowPlayTime) * 1000, playerState.isPlay) } catch {}
-  })
+  // 偏移两路统一：audioClock 锚点里已含旧偏移，改偏移时把锚点整体挪 delta，
+  // 整行（行推进循环读 audioClock）与逐字（KaraokeLyric 读 audioClock）同帧
+  // 生效，不再各吃一份、也不再等下一拍重锚才换新。
+  if (audioClock.hasAnchor) {
+    audioClock.setAnchor(audioClock.getTime() * 1000 + delta, settingState.setting['player.playbackRate'], lrcTools.isPlay)
+  }
+  publishLineAtAudioClock(true)
 }
 const lrcTools = {
   isInited: false,
@@ -72,7 +74,7 @@ const lrcTools = {
     this.lrc = new Lyric({
       onPlay: this.onPlay.bind(this),
       onSetLyric: this.onSetLyric.bind(this),
-      offset: getLyricOffsetMs(), // offset time(ms), default is 150 ms
+      offset: 0, // 解析器只做解析，行推进由行推进循环读 audioClock 驱动
     })
   },
   // 高亮最短停留（ms）：快段里一行刚亮起就被下一行顶掉时（录屏逐帧实测：
@@ -110,6 +112,12 @@ const lrcTools = {
     if (line >= 0) this.dispatchPlay(line, text)
   },
   onPlay(line: number, text: string, force = false) {
+    // 行号只前进守卫（发布层唯一出口，一级/二级/播放栏/蓝牙钩子全覆盖）：
+    // 正常播放推进时行号不许退回上一行——时钟在换行边界抖动先越界又退回，
+    // 就是「跳到下一行又跳回来闪一帧」，署名行同理。seek/点行/切歌/拖动预览
+    // 走 force 重定位通道放行回退。被拦的行不更新 currentLineData，
+    // 比较基准不被污染。
+    if (!force && line >= 0 && this.currentLineData.line >= 0 && line < this.currentLineData.line) return
     this.currentLineData.line = line
     // console.log(line)
     this.currentLineData.text = text
@@ -251,7 +259,7 @@ export const setLyric = (lyric: string, translation?: string, romalrc?: string, 
   const isNewLyric = lyric !== lrcTools.lyricText
   // 切歌时先停掉旧 ticker：否则旧 ticker 会拿旧位置继续推进、把新歌词锚到旧行。
   if (isNewLyric) {
-    try { lrcTools.lrc!.pause() } catch {}
+    stopLineLoop()
   }
   // 歌词就绪后立即用【引擎实时位置】重锚时钟，避免“进度条已跳到记忆位置、
   // 歌词却停在顶部/第 0 行”的错位（尤其“杀死后台再点击播放”的记忆恢复场景：
@@ -309,7 +317,9 @@ export const setLyric = (lyric: string, translation?: string, romalrc?: string, 
     })
 }
 export const setPlaybackRate = (playbackRate: number) => {
-  lrcTools.lrc!.setPlaybackRate(playbackRate)
+  // 行推进与逐字同吃 audioClock，倍速由 audioClock 的 rate 承担
+  // （playProgress 锚定时传入），解析器内部 ticker 已停用，无需同步。
+  audioClock.setRate(playbackRate)
 }
 export const toggleTranslation = (isShow: boolean) => {
   lrcTools.isShowTranslation = isShow
@@ -322,22 +332,19 @@ export const toggleRoma = (isShow: boolean) => {
   lrcTools.setLyric()
 }
 export const play = (time?: number) => {
-  // 对齐上游 core/lyric.ts play()：lrc.play(引擎绝对时间) 启动歌词引擎【内部 ticker】，
-  // 由它按自身时钟（锚点 + playbackRate 外推 + 逐行漂移补偿）推进行高亮；
-  // 音频位置变化（seek 落点出声 / 暂停恢复 / 缓冲恢复）时由引擎 playing 事件
-  // （controller：state playing → app_event.play）重新以引擎绝对时间重锚，
-  // 与上游 onPlaying → lrc.play(currentTime) 完全同构。
-  // 此前这里 play 后立即 pause 杀掉 ticker，行级只能靠 playProgress 的 rAF
-  // 每帧前向推进 + 轮询行同步驱动——那些是对「无事件驱动」架构打的补丁，
-  // 且重锚永远滞后轮询周期（seek 后歌词不同步的根源之一）。
-  // 调用方统一传入【毫秒】（lrc-file-parser 的语义）。
+  // 整行与逐字统一动态真值：行推进不再用解析器内部墙钟 ticker（它只在
+  // 重锚瞬间跟引擎对齐，稳态自己走墙钟，缓冲/位置抖动一概不知，整行
+  // 时准时不准、换行边界翻跳都源于此）。改为行推进循环每帧读 audioClock
+  // （渲染器 PCM 样本时钟纠偏后的动态真值，逐字同一把尺）二分查行发布，
+  // 换行与首字扫亮同帧发生。入参 time 为引擎绝对时间（ms），先按它立即
+  // 落行（重定位通道），随后循环以 audioClock 为准推进。
   lrcTools.isPlay = true
-  lrcTools.lrc!.play(time ?? 0)
+  if (time != null) publishLineAtEngineTime(time, true)
+  startLineLoop()
 }
 export const pause = () => {
-  // console.log('pause')
   lrcTools.isPlay = false
-  lrcTools.lrc!.pause()
+  stopLineLoop()
   // 暂停时把最短停留待派发的行立即显示，不让高亮停在上一行
   lrcTools.flushPendingPlay()
 }
@@ -383,6 +390,42 @@ const dedupeSameTimestampLine = (lines: Lines, idx: number): number => {
   return i
 }
 
+// —— 整行推进循环（与逐字同一动态真值）——
+// 每帧读 audioClock（已含用户偏移）二分查行，行变化才发布。
+// 后台 rAF 被 iOS 暂停时整行发布停住，卡片歌词由原生时间轴独立驱动；
+// 回前台已有重锚，循环恢复首帧即落对行。
+let lineLoopRaf = 0
+function publishLineAtAudioClock(force = false) {
+  const lines = lrcTools.currentLines
+  if (!lines.length || !audioClock.hasAnchor) return
+  const idx = dedupeSameTimestampLine(lines, findLineIndexByTime(lines, audioClock.getTime() * 1000 + (lrcTools.lrc?.tags.offset ?? 0)))
+  if (idx >= 0 && (force || idx !== lrcTools.currentLineData.line)) {
+    lrcTools.onPlay(idx, lines[idx]?.text ?? '', force)
+  }
+}
+function publishLineAtEngineTime(engineTimeMs: number, force = false) {
+  const lines = lrcTools.currentLines
+  if (!lines.length) return
+  const idx = dedupeSameTimestampLine(lines, findLineIndexByTime(lines, engineTimeMs + getLyricOffsetMs() + (lrcTools.lrc?.tags.offset ?? 0)))
+  if (idx >= 0) lrcTools.onPlay(idx, lines[idx]?.text ?? '', force)
+}
+function startLineLoop() {
+  if (lineLoopRaf) return
+  const tick = () => {
+    lineLoopRaf = 0
+    if (!lrcTools.isPlay) return
+    publishLineAtAudioClock()
+    lineLoopRaf = requestAnimationFrame(tick)
+  }
+  lineLoopRaf = requestAnimationFrame(tick)
+}
+function stopLineLoop() {
+  if (lineLoopRaf) {
+    cancelAnimationFrame(lineLoopRaf)
+    lineLoopRaf = 0
+  }
+}
+
 /**
  * 根据时间（ms）获取当前应高亮的歌词行文本。
  * 用于后台定时器在 JS 歌词 ticker 被节流时继续刷新 NowPlaying 歌词。
@@ -411,23 +454,14 @@ export const getCurrentLyricLines = (): Array<{ time: number, text: string }> =>
  * seek 落点的重锚走 app_event.play（core/lyric.play），不经过这里。
  */
 export const anchorLyric = (timeMs: number, isPlaying: boolean, suppressImmediateLine = false) => {
-  lrcTools.lrc!.play(timeMs)
-  if (!isPlaying) lrcTools.lrc!.pause()
   lrcTools.isPlay = isPlaying
-  // 立即把 UI 行切到目标时间对应的行：lrc.play 的 onPlay 回调可能要等下一个 tick，
-  // 触摸跟随（点歌词/拖进度条）时要立刻看到目标行、旧行立即失活，不能等。
-  // 直接按时间二分查行并触发 onPlay；ticker 随后也会为同一行发一次 onPlay，
-  // useLrcPlay 的去重会跳过，不会重复渲染。
-  // 查行必须用 ticker 时钟（目标时间 + LYRIC_OFFSET_MS）：lrc.play 启动的 ticker
-  // 内部时钟比音频快 LYRIC_OFFSET_MS；用原始时间查会在换行边界前 100ms 内查到旧行，
-  // 与 ticker 随后发的新行打架，造成翻跳。锚点目标本身（lrc.play 的入参）仍是原始时间，不变。
-  try {
-    const lines = lrcTools.currentLines
-    if (lines.length) {
-      const idx = dedupeSameTimestampLine(lines, findLineIndexByTime(lines, timeMs + getLyricOffsetMs()))
-      if (idx >= 0 && !suppressImmediateLine) lrcTools.onPlay(idx, lines[idx]?.text ?? '', true)
-    }
-  } catch {}
+  // 立即把 UI 行切到目标时间对应的行（重定位通道，允许行号回退）：
+  // 触摸跟随（点歌词/拖进度条）时要立刻看到目标行、旧行立即失活。
+  // 查行口径：入参是引擎原始时间，audioClock 基准 = 引擎时间 + 偏移，
+  // 故查行用 timeMs + getLyricOffsetMs()，与行推进循环读 audioClock 一致。
+  if (!suppressImmediateLine) publishLineAtEngineTime(timeMs, true)
+  if (isPlaying) startLineLoop()
+  else stopLineLoop()
 }
 
 /**
@@ -445,24 +479,12 @@ export const anchorLyric = (timeMs: number, isPlaying: boolean, suppressImmediat
  * 校准周期内自愈。
  * 首行前的 -1 态（解析器对前奏的表示）与期望行 0 视为一致，避免整段前奏被误判失步。
  */
-export const verifyLyricLineSync = (engineTimeMs: number): boolean => {
-  const lines = lrcTools.currentLines
-  if (!lines.length) return false
-  // 必须按 ticker 时钟（引擎时间 + LYRIC_OFFSET_MS）推导应有行：ticker 本身就比音频
-  // 早 LYRIC_OFFSET_MS 亮行；用原始引擎时间查会在每个换行边界前 100ms 内误判失步，
-  // 把行硬拽回旧行，造成「新行 → 旧行 → 新行」的翻跳。
-  const expected = dedupeSameTimestampLine(lines, findLineIndexByTime(lines, engineTimeMs + getLyricOffsetMs()))
-  const actual = lrcTools.currentLineData.line
-  if (expected === actual) return false
-  if (expected === 0 && actual < 0) return false
-  // 边界迟滞：ticker 已亮新行、探针按引擎时间算还差一点没到界（400ms 内）时
-  // 不把行拽回旧行。引擎采样与 ticker 时钟在换行边界附近来回跨界，会造成
-  // 「新行→旧行→新行」翻跳（真机录屏 4.43/4.47/4.53s 三连跳实证）。
-  if (expected === actual - 1 && lines[actual] &&
-    lines[actual].time - (engineTimeMs + getLyricOffsetMs()) < 400) return false
-  // 引擎在出声（调用方守卫），重锚并让 ticker 从引擎真实位置继续推进
-  anchorLyric(engineTimeMs, true)
-  return true
+export const verifyLyricLineSync = (_engineTimeMs: number): boolean => {
+  // 整行已与逐字同吃 audioClock 动态真值，行号每帧现算，恒与时钟一致，
+  // 原探针（拿引擎位置查行、不一致硬拽重锚）失去存在意义且本身就是
+  // 换行边界翻跳的来源之一，故停用。保留导出签名，调用方无需改。
+  // playing 事件丢失的自愈由 audioClock 的 4Hz/1s 持续重锚天然承担。
+  return false
 }
 
 // 逐行歌词 play hook：iOS 无原生 LyricModule，蓝牙歌词 / 网络歌词改用此 JS 引擎钩子驱动。

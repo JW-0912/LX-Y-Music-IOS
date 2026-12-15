@@ -22,10 +22,30 @@ private final class EQContext {
   var originalUserdata: UnsafeMutableRawPointer?
   var channels: Int = 2
   var sampleRate: Double = 44100
-  var enabled = false
-  var gainsDb: [Double] = Array(repeating: 0, count: 10)
-  var states: [[BiquadState]] = []
-  var coeffs: [[Double]] = []
+  // 配置快照：主线程算好不可变快照整体替换，音频线程只读快照。
+  // 原先主线程直接改 gainsDb 并 rebuild 清空 coeffs 再逐个填充，
+  // 音频线程同时读 coeffs[band]，中间态长度不足 10 即下标越界崩溃，
+  // 这正是播放中点自定义预设偶发闪退、第二次复现不出的形态。
+  private struct Config {
+    var eqEnabled = false
+    var gainsDb: [Double] = Array(repeating: 0, count: 10)
+    var coeffs: [[Double]] = []
+    var reverbEnabled = false
+    var dryGain: Double = 1
+    var wetGain: Double = 0
+    var roomScale: Double = 1
+    var decay: Double = 0.7
+    var damp: Double = 0.3
+  }
+  private let configLock = NSLock()
+  private var config = Config()
+  private var states: [[BiquadState]] = []
+  // Schroeder 混响状态（音频线程独占）：4 并联梳状 + 2 串联全通，预分配上限。
+  private var combBuffers: [[[Double]]] = []
+  private var combIndex: [[Int]] = []
+  private var combLowpass: [[Double]] = []
+  private var allpassBuffers: [[[Double]]] = []
+  private var allpassIndex: [[Int]] = []
   // 动态真值时钟：PCM 回调实际流过的样本帧计数（音频线程写、主线程读，锁保护）。
   private let clockLock = NSLock()
   private var renderedFrames: Int64 = 0
@@ -46,14 +66,21 @@ private final class EQContext {
     clockLock.unlock()
   }
 
-  func rebuild() {
+  // 主线程调用：由原始参数算好完整快照后原子替换，音频线程永不见中间态。
+  func updateConfig(eqEnabled: Bool, gainsDb rawGains: [Double],
+                    reverbFileName: String, mainGain: Double, sendGain: Double) {
+    var next = Config()
+    next.eqEnabled = eqEnabled
+    next.gainsDb = (0..<10).map { index in
+      let gain = index < rawGains.count ? rawGains[index] : 0
+      return gain.isFinite ? max(-24, min(24, gain)) : 0
+    }
     let freqs: [Double] = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
-    coeffs = []
-    for (index, freq) in freqs.enumerated() {
-      let gain = index < gainsDb.count ? gainsDb[index] : 0
+    next.coeffs = freqs.enumerated().map { index, freq in
+      let gain = next.gainsDb[index]
       let a = pow(10.0, gain / 40.0)
       let w0 = 2.0 * Double.pi * min(freq, sampleRate * 0.45) / sampleRate
-      let alpha = sin(w0) / (2.0 * 1.0)
+      let alpha = sin(w0) / 2.0
       let cosW = cos(w0)
       let b0 = 1.0 + alpha * a
       let b1 = -2.0 * cosW
@@ -61,36 +88,115 @@ private final class EQContext {
       let a0 = 1.0 + alpha / a
       let a1 = -2.0 * cosW
       let a2 = 1.0 - alpha / a
-      coeffs.append([b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0])
+      return [b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0]
     }
-    states = Array(
-      repeating: Array(repeating: BiquadState(), count: 10),
-      count: max(1, channels)
-    )
+    // 环境混响：FS 渲染器此前只读 equalizer、从不读 convolution，
+    // 环境选项与强度滑杆因此全无效。现按 fileName 映射房间大小/衰减，
+    // dry/wet 沿旧语义量级（mainGain 10 ≈ 原声 1.0，sendGain 50 ≈ 湿声 1.0）。
+    next.reverbEnabled = !reverbFileName.isEmpty
+    if next.reverbEnabled {
+      let room = Self.roomParams(for: reverbFileName)
+      next.roomScale = room.scale
+      next.decay = room.decay
+      next.damp = room.damp
+      next.dryGain = mainGain.isFinite ? max(0, min(1.5, mainGain / 10.0)) : 1
+      next.wetGain = sendGain.isFinite ? max(0, min(1.0, sendGain / 50.0)) : 0
+    }
+    configLock.lock()
+    config = next
+    configLock.unlock()
+  }
+
+  private static func roomParams(for fileName: String) -> (scale: Double, decay: Double, damp: Double) {
+    switch fileName {
+    case "s2_r4_bd.wav": return (1.6, 0.86, 0.22) // 教堂
+    case "bright-hall.wav": return (1.4, 0.82, 0.25) // 大厅
+    case "cinema-diningroom.wav": return (1.25, 0.78, 0.3) // 电影院
+    case "dining-living-true-stereo.wav": return (1.0, 0.72, 0.35) // 餐厅
+    case "living-bedroom-leveled.wav": return (0.7, 0.62, 0.4) // 浴室/卧室
+    case "spreader50-65ms.wav": return (0.9, 0.7, 0.3) // 室内
+    case "filter-telephone.wav": return (0.5, 0.5, 0.6) // 电话
+    case "feedback-spring.wav": return (0.85, 0.8, 0.18) // 弹簧
+    default: return (1.1, 0.76, 0.3)
+    }
+  }
+
+  private func ensureStateBuffers() {
+    let ch = max(1, channels)
+    if states.count != ch {
+      states = Array(repeating: Array(repeating: BiquadState(), count: 10), count: ch)
+    }
+    if combBuffers.count != ch {
+      combBuffers = Array(repeating: Array(repeating: Array(repeating: 0, count: 4096), count: 4), count: ch)
+      combIndex = Array(repeating: Array(repeating: 0, count: 4), count: ch)
+      combLowpass = Array(repeating: Array(repeating: 0, count: 4), count: ch)
+      allpassBuffers = Array(repeating: Array(repeating: Array(repeating: 0, count: 1024), count: 2), count: ch)
+      allpassIndex = Array(repeating: Array(repeating: 0, count: 2), count: ch)
+    }
+  }
+
+  private func reverbSample(_ input: Double, channel: Int, cfg: Config) -> Double {
+    let rateScale = sampleRate / 44100.0
+    let combBase = [1116.0, 1188.0, 1277.0, 1356.0]
+    var wet = 0.0
+    for comb in 0..<4 {
+      let delay = max(1, min(4095, Int(combBase[comb] * cfg.roomScale * rateScale)))
+      let idx = combIndex[channel][comb] % delay
+      let buffered = combBuffers[channel][comb][idx]
+      let filtered = buffered * (1 - cfg.damp) + combLowpass[channel][comb] * cfg.damp
+      combLowpass[channel][comb] = filtered
+      combBuffers[channel][comb][idx] = input + filtered * cfg.decay
+      combIndex[channel][comb] = idx + 1
+      wet += buffered
+    }
+    wet *= 0.25
+    let allpassBase = [556.0, 441.0]
+    for ap in 0..<2 {
+      let delay = max(1, min(1023, Int(allpassBase[ap] * cfg.roomScale * rateScale)))
+      let idx = allpassIndex[channel][ap] % delay
+      let buffered = allpassBuffers[channel][ap][idx]
+      let out = -wet + buffered
+      allpassBuffers[channel][ap][idx] = wet + buffered * 0.5
+      allpassIndex[channel][ap] = idx + 1
+      wet = out
+    }
+    return wet
   }
 
   func process(_ stream: UnsafeMutablePointer<UInt8>, length: Int) {
-    guard enabled, channels > 0 else { return }
+    guard channels > 0 else { return }
+    configLock.lock()
+    let cfg = config
+    configLock.unlock()
+    guard cfg.eqEnabled || cfg.reverbEnabled else { return }
     let frameBytes = channels * 2
-    guard frameBytes > 0 else { return }
+    guard frameBytes > 0, cfg.coeffs.count == 10 else { return }
     let frames = length / frameBytes
-    if states.count != channels { rebuild() }
+    ensureStateBuffers()
     stream.withMemoryRebound(to: Int16.self, capacity: frames * channels) { samples in
       for frame in 0..<frames {
         for channel in 0..<channels {
           var value = Double(samples[frame * channels + channel]) / 32768.0
-          for band in 0..<10 {
-            if gainsDb[band] == 0 { continue }
-            let c = coeffs[band]
-            var s = states[channel][band]
-            let out = c[0] * value + c[1] * s.x1 + c[2] * s.x2 - c[3] * s.y1 - c[4] * s.y2
-            s.x2 = s.x1
-            s.x1 = value
-            s.y2 = s.y1
-            s.y1 = out
-            states[channel][band] = s
-            value = out
+          if cfg.eqEnabled {
+            for band in 0..<10 {
+              if cfg.gainsDb[band] == 0 { continue }
+              let c = cfg.coeffs[band]
+              var s = states[channel][band]
+              let out = c[0] * value + c[1] * s.x1 + c[2] * s.x2 - c[3] * s.y1 - c[4] * s.y2
+              s.x2 = s.x1
+              s.x1 = value
+              s.y2 = s.y1
+              s.y1 = out
+              states[channel][band] = s
+              value = out
+            }
           }
+          if cfg.reverbEnabled {
+            let wet = reverbSample(value, channel: channel, cfg: cfg)
+            value = value * cfg.dryGain + wet * cfg.wetGain
+          }
+          // NaN/inf 兜底：Int16(NaN) 是运行时陷阱，脏预设/极端增益不得崩。
+          if !value.isFinite { value = 0 }
           let clamped = max(-1.0, min(1.0, value))
           samples[frame * channels + channel] = Int16(clamped * 32767.0)
         }
@@ -120,7 +226,7 @@ final class FSEqualizedAudioRenderer: NSObject, FSAudioRenderingProtocol {
     inner = FSAudioRendering.createAudioQueue()
     super.init()
     inner.automaticallySetupAudioSession = false
-    context.rebuild()
+    context.updateConfig(eqEnabled: false, gainsDb: [], reverbFileName: "", mainGain: 10, sendGain: 0)
     NotificationCenter.default.addObserver(
       self,
       selector: #selector(soundEffectChanged(_:)),
@@ -132,12 +238,15 @@ final class FSEqualizedAudioRenderer: NSObject, FSAudioRenderingProtocol {
   @objc private func soundEffectChanged(_ note: Notification) {
     guard let info = note.userInfo else { return }
     let eq = info["equalizer"] as? [String: Any]
-    context.enabled = (eq?["enabled"] as? NSNumber)?.boolValue ?? false
-    if let gains = eq?["gains"] as? [NSNumber] {
-      context.gainsDb = gains.map { $0.doubleValue }
-      while context.gainsDb.count < 10 { context.gainsDb.append(0) }
-    }
-    context.rebuild()
+    let conv = info["convolution"] as? [String: Any]
+    let gains = (eq?["gains"] as? [NSNumber])?.map { $0.doubleValue } ?? []
+    context.updateConfig(
+      eqEnabled: (eq?["enabled"] as? NSNumber)?.boolValue ?? false,
+      gainsDb: gains,
+      reverbFileName: (conv?["fileName"] as? String) ?? "",
+      mainGain: (conv?["mainGain"] as? NSNumber)?.doubleValue ?? 10,
+      sendGain: (conv?["sendGain"] as? NSNumber)?.doubleValue ?? 0
+    )
   }
 
   func isSupport(_ aSpec: FSAudioSpec!) throws {
@@ -145,7 +254,6 @@ final class FSEqualizedAudioRenderer: NSObject, FSAudioRenderingProtocol {
     context.sampleRate = Double(aSpec.freq)
     context.originalCallback = aSpec.callback
     context.originalUserdata = aSpec.userdata
-    context.rebuild()
     let retained = Unmanaged.passRetained(context)
     retainedContext = retained
     aSpec.callback = eqAudioCallback
