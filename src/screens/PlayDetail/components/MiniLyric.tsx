@@ -140,8 +140,8 @@ const MiniLyric = ({ onPress, style }: { onPress?: () => void, style?: any }) =>
       accessibilityLabel={currentLine ?? undefined}
     >
       {currentLine && showNeighbor ? (
-        <View style={{ height: windowHeight, overflow: 'hidden' }}>
-          <Animated.View style={{ transform: [{ translateY }] }}>
+        <View style={{ height: windowHeight, width: '100%', overflow: 'hidden' }}>
+          <Animated.View style={{ width: '100%', transform: [{ translateY }] }}>
             {[activeLine - 2, activeLine - 1, activeLine, activeLine + 1, activeLine + 2].map(renderRow)}
           </Animated.View>
         </View>
