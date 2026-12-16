@@ -38,10 +38,6 @@ interface NativeNowPlayingModule {
   getCardDiagnostics?: () => Promise<CardDiagnostics>
   /** 手动触发一次会话重绑（非破坏性：激活会话 + 重挂命令目标 + 重发信息） */
   reassertSession?: () => Promise<void>
-  /** 统一卡片看门狗：取链开始启动 / 停止播放停止 / 事件后立即复核 */
-  startCardWatchdog?: (reason: string) => Promise<void>
-  stopCardWatchdog?: (reason: string) => Promise<void>
-  pokeCardWatchdog?: (reason: string) => Promise<void>
   setNowPlayingLyrics?: (lines: NowPlayingLyricLine[]) => Promise<void>
   /** 引擎真实位置回传，重锚原生歌词/位置时钟（AppDelegate.mm 的 RCT_REMAP_METHOD 同名导出）。
    * snapshotAtMs：快照的原生时钟戳（CACurrentMediaTime 毫秒，精确回放锚点时刻）；
@@ -83,24 +79,11 @@ export interface CardDiagnostics {
     engineCreated: boolean
     engineState?: string
     ownsNowPlaying?: boolean
-    /** 播放意图（true 却 engine=paused = 看门狗要拉回的形态） */
     desiredPlaying?: boolean
     titleStaged?: boolean
     artworkStaged?: boolean
     artworkLoading?: boolean
   }
-  /** 统一卡片看门狗状态（旧版本原生不返回） */
-  watchdogActive?: boolean
-  watchdogStartReason?: string
-  watchdogStartedAgoMs?: number
-  watchdogLastCheckAgoMs?: number
-  watchdogFixCount?: number
-  watchdogLastFixAgoMs?: number
-  watchdogLastFixReason?: string
-  watchdogLastFixAction?: string
-  watchdogNextEnabled?: boolean
-  watchdogPrevEnabled?: boolean
-  watchdogSkipEnabled?: boolean
 }
 
 const NowPlayingModule = NativeModules.NowPlayingModule as NativeNowPlayingModule | undefined
@@ -138,7 +121,6 @@ export const stopNowPlaying = async(options: NowPlayingStateOptions = {}) => {
 }
 
 /** 引擎真实播放态回传：原生以引擎为准自愈卡片显示态（见原生 LXReportNowPlayingPlaybackTruth）。
- * 为什么需要：原生看门狗只能比对「App 侧缓存态 vs 卡片态」，两者同源 —— 一次状态发布
  * 丢失时两边一起停在旧态、看门狗看不出漂移，而引擎还在出声（用户看到的正是
  * 「有声音、进度条停走、按钮按了没反应」）。引擎是唯一独立真值，这条回传把它接进
  * 自愈闭环。探测事件由原生每 3s 发起（不依赖 JS 定时器，后台/控制中心打开时同样有效）。 */
@@ -157,24 +139,6 @@ export const getCardDiagnostics = async(): Promise<CardDiagnostics | null> => {
 export const reassertNowPlayingSession = async() => {
   if (!hasMethod('reassertSession')) return
   return NowPlayingModule?.reassertSession?.()
-}
-
-/** 统一卡片看门狗启动：取链开始（setMusicUrl 放行后）调用，不等起播。
- * 原生侧此后全程盯控制中心/锁屏/灵动岛，停止播放才停。 */
-export const startNowPlayingCardWatchdog = async(reason: string) => {
-  if (!hasMethod('startCardWatchdog')) return
-  return NowPlayingModule?.startCardWatchdog?.(reason)
-}
-
-export const stopNowPlayingCardWatchdog = async(reason: string) => {
-  if (!hasMethod('stopCardWatchdog')) return
-  return NowPlayingModule?.stopCardWatchdog?.(reason)
-}
-
-/** 事件后立即复核（暂停/恢复/seek 等），原生侧合并防风暴 */
-export const pokeNowPlayingCardWatchdog = async(reason: string) => {
-  if (!hasMethod('pokeCardWatchdog')) return
-  return NowPlayingModule?.pokeCardWatchdog?.(reason)
 }
 
 export const clearNowPlayingInfo = async() => {

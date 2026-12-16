@@ -52,9 +52,7 @@ export default memo(() => {
         `AE: active=${d.aetherSessionActive ? 'Y' : 'N'} engine=${d.aether?.engineCreated ? d.aether.engineState ?? '?' : 'none'} owns=${d.aether?.ownsNowPlaying ? 'Y' : 'N'} title=${d.aether?.titleStaged ? 'Y' : 'N'} artwork=${d.aether?.artworkStaged ? 'Y' : 'N'}${d.aether?.artworkLoading ? '(loading)' : ''}`,
         `${t('setting_play_card_self_check_publish')}: ${describeAge(d.sincePublishMs)} / session=${d.sessionActive ? 'Y' : 'N'} / recvEvents=${d.receivingRemoteEvents ? 'Y' : 'N'}`,
         `${t('setting_play_card_self_check_recv')}: ${d.recvCount} (${describeAge(d.sinceRecvMs)}) / reassert=${d.reassertCount}`,
-        // 统一卡片看门狗：启动多久、最近复核、纠正次数与最近一次纠正的
         // 原因/动作、上下首与 skip 的当前开关——截图即可定量卡在哪一格。
-        `Watchdog: active=${d.watchdogActive ? 'Y' : 'N'} start=${d.watchdogStartReason || '-'}(${describeAge(d.watchdogStartedAgoMs ?? -1)}) check=${describeAge(d.watchdogLastCheckAgoMs ?? -1)} fixes=${d.watchdogFixCount ?? 0} lastFix=${describeAge(d.watchdogLastFixAgoMs ?? -1)} ${d.watchdogLastFixReason || '-'}->${d.watchdogLastFixAction || '-'} next=${d.watchdogNextEnabled ? 'Y' : 'N'} prev=${d.watchdogPrevEnabled ? 'Y' : 'N'} skip=${d.watchdogSkipEnabled ? 'Y' : 'N'} desired=${d.aether?.desiredPlaying ? 'Y' : 'N'}`,
         '',
         t('setting_play_card_self_check_hint'),
       ]

@@ -558,11 +558,6 @@ final class AetherPlayerModule: RCTEventEmitter {
     // seek 落地重锚同样扣输出延迟，歌词从可听位置走不提前。
     let position = audiblePosition(rawPosition)
     anchor(position: position)
-    NotificationCenter.default.post(
-      name: Notification.Name("LXCardWatchdogPoke"),
-      object: nil,
-      userInfo: ["reason": "seek-landed"]
-    )
     sendEvent([
       "type": "seekLanded",
       "position": position,

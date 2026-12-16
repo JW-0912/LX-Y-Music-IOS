@@ -31,7 +31,6 @@ import { LIST_IDS } from '@/config/constant'
 import { addListMusics, removeListMusics } from '@/core/list'
 import { addDislikeInfo } from '@/core/dislikeList'
 import { getUnifiedPlaybackState } from '@/plugins/player/engine'
-import { reportNowPlayingBridgeFailure, startNowPlayingCardWatchdog } from '@/utils/nativeModules/nowPlaying'
 import { markTimeoutExitInteraction } from './timeoutExit'
 import { filterList } from './utils'
 
@@ -228,8 +227,7 @@ export const isPendingRestorePlay = (musicInfo: LX.Music.MusicInfo | LX.Download
 export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem, isRefresh?: boolean, quality?: LX.Quality) => {
   // addLoadTimeout()
   // 同一首歌：闸门正压着这首歌（URL 请求可能挂起）时只有**超时**才放行重试 ——
-  // 否则这首歌会被永久锁在「不能重新取 URL」的状态（loading 看门狗的 refresh 也会被挡掉）；
-  // 其余情况维持旧语义（无事可做直接早退，不会凭空重新起播）。
+  // 否则这首歌会被永久锁在「不能重新取 URL」的状态；其余情况维持旧语义（无事可做直接早退，不会凭空重新起播）。
   if (!diffCurrentMusicInfo(musicInfo)) {
     const gateValue = global.lx.gettingUrlId
     const gateHoldsThisSong = gateValue != '' && gateValue == createGettingUrlId(musicInfo)
@@ -240,11 +238,6 @@ export const setMusicUrl = (musicInfo: LX.Music.MusicInfo | LX.Download.ListItem
   // 旧结果不抢占新歌。聚合链走完不回落普通策略，见 aggregateSource。
   cancelInFlightFetch()
   beginFetchGeneration()
-  // 统一卡片看门狗启动点：取链开始、一旦拉起播放链接马上启动，不等起播
-  // 不等切歌。setMusicUrl 是手动切歌/自然下一首/失败重试/缓存命中/刷新
-  // 的共同入口，在闸门放行后触发最稳；这里只加触发点，不改取链策略。
-  // 停止播放走 syncNowPlayingState('stop') 停看门狗，暂停不停。
-  void startNowPlayingCardWatchdog('get-url').catch((error) => { reportNowPlayingBridgeFailure('startCardWatchdog', error) })
   global.lx.gettingUrlId = createGettingUrlId(musicInfo)
   gettingUrlIdSetAt = Date.now()
   loggedStaleGateValue = null
@@ -335,7 +328,6 @@ const handleRestorePlay = async(restorePlayInfo: LX.Player.SavedPlayInfo) => {
   if (settingState.setting['player.togglePlayMethod'] == 'random' && !playMusicInfo.isTempPlay) addPlayedList(playMusicInfo as LX.Player.PlayMusicInfo)
 }
 
-
 const debouncePlay = debounceBackgroundTimer((musicInfo: LX.Player.PlayMusic) => {
   setMusicUrl(musicInfo)
 
@@ -404,7 +396,6 @@ const handlePlay = async() => {
   clearDelayNextTimeout()
   clearLoadTimeout()
 
-
   if (settingState.setting['player.togglePlayMethod'] == 'random' && !playMusicInfo.isTempPlay) addPlayedList(playMusicInfo as LX.Player.PlayMusicInfo)
 
   debouncePlay(musicInfo)
@@ -461,7 +452,6 @@ const handleToggleStop = async() => {
     setPlayMusicInfo(null, null)
   })
 }
-
 
 const randomNextMusicInfo = {
   info: null as LX.Player.PlayMusicInfo | null,
@@ -766,7 +756,6 @@ export const playPrev = async(isAutoToggle = false): Promise<void> => {
     }
     if (nextIndex < 0) return
   }
-
 
   await handlePlayNext({
     musicInfo: filteredList[nextIndex],
