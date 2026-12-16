@@ -6,7 +6,7 @@ export type UnifiedPlaybackState =
   | 'paused'
   | 'stopped'
 
-export type UnifiedDriverName = 'trackPlayer' | 'nativeFlac' | 'mpv' | 'aether'
+export type UnifiedDriverName = 'trackPlayer' | 'aether'
 
 export type UnifiedPlayerEvent =
   | {

@@ -30,7 +30,6 @@ const FILES = {
   onlineBar: 'src/components/OnlineList/MultipleModeBar.tsx',
   loadingMask: 'src/components/common/LoadingMask.tsx',
   downloadBall: 'src/components/DownloadBall/index.tsx',
-  drawer: 'src/components/common/DrawerLayoutFixed.ios.tsx',
 }
 
 const SRC = {}
@@ -85,16 +84,6 @@ if (!/visibleRef\.current/.test(SRC.downloadBall)) {
 }
 if (!/if \(!finished \|\| visibleRef\.current\) return/.test(SRC.downloadBall)) {
   reasons.push('DownloadBall: 关闭动画结束时无条件卸载（会吞掉期间新增的任务）')
-}
-
-// ---------------------------------------------------------------------------
-// ④ DrawerLayoutFixed.ios
-// ---------------------------------------------------------------------------
-if (!/openRef\.current/.test(SRC.drawer)) {
-  reasons.push('DrawerLayoutFixed.ios: 仍按动画回调时机恢复 Home 滚动锁（打断后会锁错/锁死）')
-}
-if (!/if \(openRef\.current\) return/.test(SRC.drawer)) {
-  reasons.push('DrawerLayoutFixed.ios: close 回调没有「期间又被打开」的保护')
 }
 
 // ---------------------------------------------------------------------------

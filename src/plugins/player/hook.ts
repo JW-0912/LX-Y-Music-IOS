@@ -1,13 +1,6 @@
 import { useEffect, useState, useRef } from 'react'
 import { AppState, Platform } from 'react-native'
 import TrackPlayer, { State, Event } from 'react-native-track-player'
-import {
-  getNativeFlacBufferedPosition,
-  getNativeFlacDuration,
-  getNativeFlacPosition,
-  isNativeFlacActive,
-  onNativeFlacPlayerEvent,
-} from './nativeFlac'
 import { getUnifiedPlaybackState, onUnifiedPlayerEvent } from './engine'
 import {
   getAetherPlaybackBufferedPosition,
@@ -16,13 +9,6 @@ import {
   isAetherActive,
   onAetherPlayerEvent,
 } from './aetherPlayer'
-import {
-  getMpvPlaybackBufferedPosition,
-  getMpvPlaybackDuration,
-  getMpvPlaybackPosition,
-  isMpvActive,
-  onMpvPlayerEvent,
-} from './mpvPlayer'
 
 /** Get current playback state and subsequent updatates  */
 export const usePlaybackState = () => {
@@ -154,30 +140,18 @@ export function useProgress(updateInterval: number) {
 
   const getProgress = async() => {
     // AE 播放时 TrackPlayer 已被 reset、无曲目，getPosition() 恒为 0，
-    // 必须读 AE 桥的真实位置，否则进度条/歌词会读到 0（mpv 同理）。
-    const [position, duration, buffered] = isNativeFlacActive()
+    // 必须读 AE 桥的真实位置，否则进度条/歌词会读到 0。
+    const [position, duration, buffered] = (Platform.OS == 'ios' && isAetherActive())
       ? await Promise.all([
-        getNativeFlacPosition(),
-        getNativeFlacDuration(),
-        getNativeFlacBufferedPosition(),
+        getAetherPlaybackPosition(),
+        getAetherPlaybackDuration(),
+        getAetherPlaybackBufferedPosition(),
       ])
-      : (Platform.OS == 'ios' && isAetherActive())
-          ? await Promise.all([
-            getAetherPlaybackPosition(),
-            getAetherPlaybackDuration(),
-            getAetherPlaybackBufferedPosition(),
-          ])
-          : (Platform.OS == 'ios' && isMpvActive())
-              ? await Promise.all([
-                getMpvPlaybackPosition(),
-                getMpvPlaybackDuration(),
-                getMpvPlaybackBufferedPosition(),
-              ])
-              : await Promise.all([
-                TrackPlayer.getPosition(),
-                TrackPlayer.getDuration(),
-                TrackPlayer.getBufferedPosition(),
-              ])
+      : await Promise.all([
+        TrackPlayer.getPosition(),
+        TrackPlayer.getDuration(),
+        TrackPlayer.getBufferedPosition(),
+      ])
     // After the asynchronous code is executed, if the component has been uninstalled, do not update the status
     if (isUnmountedRef.current) return
 
@@ -241,8 +215,7 @@ export function useBufferProgress() {
     let duration = 0
     let interval: ReturnType<typeof setInterval> | null = null
     // 省电门（2026-10-02）：缓冲进度条只在 App 前台可见。锁屏后台播放是本 App 的主
-    // 场景，此时每秒一次的原生桥往返 + setState 只会白白唤醒 JS 线程（原生 FLAC 路径
-    // 的 updateBuffer 会一直轮询到整首歌缓冲完），故退后台即停表、回前台补一次实测
+    // 场景，此时每秒一次的原生桥往返 + setState 只会白白唤醒 JS 线程（updateBuffer 会一直轮询到整首歌缓冲完），故退后台即停表、回前台补一次实测
     // 再按需重启（缓冲进度是实测值，不存在状态残留）。
     let appActive = AppState.currentState === 'active'
     // 「当前引擎状态是否需要轮询」：退后台只停表、保留该意愿，回前台据此恢复。
@@ -261,7 +234,6 @@ export function useBufferProgress() {
       if (!isUnmounted) setProgress(0)
     }
     // AE 播放时 TrackPlayer 没有在播，缓冲位置改从 AE 取（原生已有 getBufferedPosition）。
-    // mpv 同理，分支保留。
     const getBuffered = async(): Promise<{ buffered: number, duration: number }> => {
       if (Platform.OS == 'ios' && isAetherActive()) {
         const [buffered, aetherDuration] = await Promise.all([
@@ -269,20 +241,6 @@ export function useBufferProgress() {
           getAetherPlaybackDuration().catch(() => 0),
         ])
         return { buffered, duration: aetherDuration }
-      }
-      if (Platform.OS == 'ios' && isMpvActive()) {
-        const [buffered, mpvDuration] = await Promise.all([
-          getMpvPlaybackBufferedPosition().catch(() => 0),
-          getMpvPlaybackDuration().catch(() => 0),
-        ])
-        return { buffered, duration: mpvDuration }
-      }
-      if (isNativeFlacActive()) {
-        const [buffered, _duration] = await Promise.all([
-          getNativeFlacBufferedPosition(),
-          duration ? Promise.resolve(duration) : getNativeFlacDuration(),
-        ])
-        return { buffered, duration: _duration }
       }
       const buffered = await (duration
         ? TrackPlayer.getBufferedPosition()
@@ -314,7 +272,6 @@ export function useBufferProgress() {
     }
 
     const sub = TrackPlayer.addEventListener(Event.PlaybackState, data => {
-      if (isNativeFlacActive()) return
       switch (data.state) {
         case State.None:
           // console.log('state', 'None')
@@ -348,41 +305,6 @@ export function useBufferProgress() {
         //   break
       }
     })
-    const removeNativeFlacListener = onNativeFlacPlayerEvent((event) => {
-      switch (event.type) {
-        case 'state':
-          switch (event.state) {
-            case 'loading':
-            case 'buffering':
-            case 'playing':
-              clearItv()
-              duration = event.duration ?? duration
-              pollWanted = true
-              startItv()
-              void updateBuffer()
-              break
-            case 'paused':
-              clearItv()
-              pollWanted = false
-              void updateBuffer()
-              break
-            case 'idle':
-            case 'stopped':
-              resetBuffer()
-              break
-          }
-          break
-        case 'ended':
-          resetBuffer()
-          break
-        case 'error':
-          clearItv()
-          pollWanted = false
-          void updateBuffer()
-          break
-      }
-    })
-
     // AE 播放时 TrackPlayer 不会发出 Buffering 事件，改听 AE 自己的状态事件驱动轮询。
     const removeAetherListener = onAetherPlayerEvent((event) => {
       if (Platform.OS != 'ios') return
@@ -398,27 +320,10 @@ export function useBufferProgress() {
       }
     })
 
-    // mpv 播放时 TrackPlayer 不会发出 Buffering 事件，改听 mpv 自己的状态事件驱动轮询。
-    const removeMpvListener = onMpvPlayerEvent((event) => {
-      if (Platform.OS != 'ios') return
-      if (event.type == 'state') {
-        if (event.state == 'buffering' || event.state == 'playing') {
-          if (!interval) startItv()
-        }
-      } else if (event.type == 'ended' || event.type == 'error') {
-        clearItv()
-        preBuffered = 0
-        duration = 0
-        setProgress(0)
-      }
-    })
-
     void updateBuffer()
-    if (isNativeFlacActive()) void updateBuffer()
     if (Platform.OS == 'ios' && isAetherActive()) { pollWanted = true; startItv() }
-    if (Platform.OS == 'ios' && isMpvActive()) { pollWanted = true; startItv() }
     void TrackPlayer.getState().then((state) => {
-      if (!isNativeFlacActive() && state == State.Buffering) {
+      if (state == State.Buffering) {
         pollWanted = true
         startItv()
       }
@@ -442,9 +347,7 @@ export function useBufferProgress() {
       isUnmounted = true
       appStateSub.remove()
       sub.remove()
-      removeNativeFlacListener()
       removeAetherListener()
-      removeMpvListener()
       clearItv()
     }
   }, [])

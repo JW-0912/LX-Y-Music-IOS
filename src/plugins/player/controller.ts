@@ -7,13 +7,10 @@ import { getNextTryQuality, getLastTryQuality, removeMusicUrl, removeAllMusicUrl
 import { setStatusText } from '@/core/player/playStatus'
 import playerState from '@/store/player/state'
 import settingState from '@/store/setting/state'
-import { pauseNowPlaying, playNowPlaying, reportNowPlayingBridgeFailure } from '@/utils/nativeModules/nowPlaying'
 import { savePlayInfo, removeOtherSource } from '@/utils/data'
 import { addPlayHook } from '@/plugins/lyric'
-import { getPositionStamped, elapsedSnapshotFields, isEmpty, setStop } from './utils'
+import { isEmpty, setStop } from './utils'
 import { isAetherActive } from './aetherPlayer'
-import { getMpvTrackId, isMpvActive, setMpvPlaybackRate, setMpvPlaybackVolume } from './mpvPlayer'
-import { getNativeFlacTrackId, setNativeFlacRate, setNativeFlacVolume } from './nativeFlac'
 import { initUnifiedPlayerEngine, onUnifiedPlayerEvent } from './engine'
 import { updateMetaData } from './playList'
 import { invalidateFetchOnSound } from '@/core/music/aggregateSource'
@@ -174,18 +171,7 @@ export const initUnifiedPlayerController = () => {
             if (playerState.musicInfo.id) invalidateFetchOnSound(playerState.musicInfo.id)
             clearLoadingTimeout()
             setStatusText('')
-            if (event.driver == 'nativeFlac') {
-              global.lx.playerTrackId = getNativeFlacTrackId()
-              // 每次 playing 都恢复音量；高码率音质的“seek 冻结静音”由进度模块的 catchUp
-              // 轮询持续维持，不再依赖全局静音标志，避免标志泄漏到其它音质导致“没声音”。
-              void setNativeFlacVolume(settingState.setting['player.volume'])
-              void setNativeFlacRate(settingState.setting['player.playbackRate'])
-              void getPositionStamped().then(async(stamped) => playNowPlaying({ elapsedTime: stamped.position, ...elapsedSnapshotFields(stamped), playbackRate: settingState.setting['player.playbackRate'] }).catch((error) => { reportNowPlayingBridgeFailure('playNowPlaying(nativeFlac)', error) }))
-            } else if (event.driver == 'mpv') {
-              global.lx.playerTrackId = getMpvTrackId()
-              void setMpvPlaybackVolume(settingState.setting['player.volume'])
-              void setMpvPlaybackRate(settingState.setting['player.playbackRate'])
-            } else if (Platform.OS == 'ios') {
+            if (Platform.OS == 'ios') {
               void TrackPlayer.setVolume(settingState.setting['player.volume'])
             }
             if (Platform.OS == 'ios' && playerState.musicInfo.id) {
@@ -201,9 +187,7 @@ export const initUnifiedPlayerController = () => {
           case 'idle':
             global.lx.isBuffering = false
             clearLoadingTimeout()
-            if ((event.driver == 'nativeFlac' || event.driver == 'mpv') && event.state != 'paused') global.lx.playerTrackId = ''
             global.app_event.playerPause()
-            if (event.driver == 'nativeFlac') void getPositionStamped().then(async(stamped) => pauseNowPlaying({ elapsedTime: stamped.position, ...elapsedSnapshotFields(stamped) }).catch((error) => { reportNowPlayingBridgeFailure('pauseNowPlaying(nativeFlac)', error) }))
             global.app_event.pause()
             break
         }
@@ -220,8 +204,6 @@ export const initUnifiedPlayerController = () => {
         if (global.lx.isPlayedStop) return handleExitApp('Timeout Exit')
         if (Platform.OS == 'ios' && event.driver == 'trackPlayer') {
           void TrackPlayer.setVolume(settingState.setting['player.volume'])
-        } else if (event.driver == 'mpv') {
-          void setMpvPlaybackVolume(settingState.setting['player.volume'])
         }
         if (Platform.OS != 'ios' && event.driver == 'trackPlayer' && isEmpty()) {
           await TrackPlayer.pause()
@@ -249,17 +231,17 @@ export const initUnifiedPlayerController = () => {
     resetRecoveryState()
   })
 
-  // 锁屏歌词逐行刷新（mpv）：歌词时钟每行变化都会触发 onPlay，这里订阅它，
+  // 锁屏歌词逐行刷新：歌词时钟每行变化都会触发 onPlay，这里订阅它，
   // 行变了就把当行歌词写进锁屏副标题（updateMetaData 的 lyric 参数，iOS 上进
   // NowPlaying 的 singer 字段，force=true 才真写）。playerState.lastLyric
   // 之前从未被赋值过（这条锁屏歌词路径一直是死的），这里顺手补上。
-  // 只在 iOS + mpv 激活 + 开了「显示蓝牙歌词」设置时做；文本没变不重复写，
+  // 只在 iOS + AE 激活 + 开了「显示蓝牙歌词」设置时做；文本没变不重复写，
   // 切歌后先清掉上一首的记录，避免两首歌第一行歌词相同被误判为没变。
   let lastLockLyricSongId = ''
   let lastLockLyricText = ''
   addPlayHook((_line, text) => {
     if (Platform.OS != 'ios') return
-    if (!isAetherActive() && !isMpvActive()) return
+    if (!isAetherActive()) return
     if (!settingState.setting['player.isShowBluetoothLyric']) return
     if (!playerState.musicInfo.id) return
     if (playerState.musicInfo.id != lastLockLyricSongId) {

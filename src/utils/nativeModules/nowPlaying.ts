@@ -31,9 +31,6 @@ interface NativeNowPlayingModule {
   pauseNowPlaying?: (options?: NowPlayingStateOptions) => Promise<void>
   stopNowPlaying?: (options?: NowPlayingStateOptions) => Promise<void>
   clearNowPlayingInfo?: () => Promise<void>
-  /** 引擎真实播放态回传（由原生 LXNowPlayingTruthProbe 探针触发）：
-   * 原生发现「卡片显示态与引擎相反且持续 ≥2s」时就地纠正并重发卡片 */
-  reportPlaybackTruth?: (isPlaying: boolean, options?: NowPlayingStateOptions) => Promise<void>
   /** 媒体卡片自检数据（设置页「媒体卡片自检」用，见 AppDelegate 的同名桥） */
   getCardDiagnostics?: () => Promise<CardDiagnostics>
   /** 手动触发一次会话重绑（非破坏性：激活会话 + 重挂命令目标 + 重发信息） */
@@ -58,8 +55,6 @@ export interface CardDiagnostics {
   nativeFlacOwnsSession: boolean
   /** 卡片发布速率（0 = 系统会把卡片判成暂停） */
   rate: number
-  /** 最近一次发布会话距今毫秒（-1 = 从未发布） */
-  sincePublishMs: number
   /** 是否还有媒体会话（有曲目上下文即有） */
   sessionActive: boolean
   /** 是否处于「接收遥控事件」状态 */
@@ -118,15 +113,6 @@ export const pauseNowPlaying = async(options: NowPlayingStateOptions = {}) => {
 export const stopNowPlaying = async(options: NowPlayingStateOptions = {}) => {
   if (!hasMethod('stopNowPlaying')) return
   return NowPlayingModule?.stopNowPlaying?.(options)
-}
-
-/** 引擎真实播放态回传：原生以引擎为准自愈卡片显示态（见原生 LXReportNowPlayingPlaybackTruth）。
- * 丢失时两边一起停在旧态、看门狗看不出漂移，而引擎还在出声（用户看到的正是
- * 「有声音、进度条停走、按钮按了没反应」）。引擎是唯一独立真值，这条回传把它接进
- * 自愈闭环。探测事件由原生每 3s 发起（不依赖 JS 定时器，后台/控制中心打开时同样有效）。 */
-export const reportNowPlayingPlaybackTruth = async(isPlaying: boolean, options: NowPlayingStateOptions = {}) => {
-  if (!hasMethod('reportPlaybackTruth')) return
-  return NowPlayingModule?.reportPlaybackTruth?.(isPlaying, options)
 }
 
 /** 媒体卡片自检：一次拿全「卡在哪一层」的数据（设置页「媒体卡片自检」按钮用） */

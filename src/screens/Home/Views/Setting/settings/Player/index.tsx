@@ -8,7 +8,6 @@ import IsAutoSkipOnError from './IsAutoSkipOnError'
 import IsHandleAudioFocus from './IsHandleAudioFocus'
 import IsEnableAudioOffload from './IsEnableAudioOffload'
 import IsEnableAudioPreload from './IsEnableAudioPreload'
-import UseNativeFlacPlayer from './UseNativeFlacPlayer'
 import IsShowLyricTranslation from './IsShowLyricTranslation'
 import IsShowLyricRoma from './IsShowLyricRoma'
 import IsShowBluetoothLyric from './IsShowBluetoothLyric'
@@ -27,7 +26,6 @@ export default memo(() => {
       <IsHandleAudioFocus />
       <IsEnableAudioOffload />
       <IsEnableAudioPreload />
-      <UseNativeFlacPlayer />
       <IsShowLyricTranslation />
       <IsShowLyricRoma />
       <IsShowBluetoothLyric />

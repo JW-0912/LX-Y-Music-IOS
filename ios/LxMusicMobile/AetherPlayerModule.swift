@@ -305,6 +305,9 @@ final class AetherPlayerModule: RCTEventEmitter {
   private var sampleAnchorPosition: Double = 0
   private var seekGeneration = 0
   private var lastCorrectionWall: Double = 0
+  private var fastCorrectionUntil: Double = 0
+  private var hardReanchorPending = false
+  private var lastHardReanchorWall: Double = 0
   private static weak var shared: AetherPlayerModule?
 
   override init() {
@@ -369,6 +372,19 @@ final class AetherPlayerModule: RCTEventEmitter {
     }
   }
 
+  // 起播/seek 落地后头 2 秒快纠偏窗口：锚点刚落、帧流未稳时偏差最大，
+  // 快窗内增益/限速加大并允许一次硬重锚，2 秒后切回慢纠偏稳态参数。
+  private func beginFastCorrection() {
+    fastCorrectionUntil = CACurrentMediaTime() + 2.0
+    hardReanchorPending = true
+    lastCorrectionWall = 0
+  }
+
+  private func cancelFastCorrection() {
+    fastCorrectionUntil = 0
+    hardReanchorPending = false
+  }
+
   // 样本真值位置：锚点媒体位置 + 锚点后实际流过样本时长 - 输出延迟。
   // 每首歌 FS 估算误差不同，样本计数不随歌变，动态纠偏消每首误差。
   private func samplePosition() -> Double? {
@@ -398,20 +414,42 @@ final class AetherPlayerModule: RCTEventEmitter {
     let raw = audiblePosition(player.currentPlaybackTime)
     if currentState == "playing", wallAnchor > 0 {
       let extrapolated = mediaAnchor + (CACurrentMediaTime() - wallAnchor) * Double(currentRate)
-      // 动态纠偏：样本真值与外推差多少，锚点每拍最多挪 30ms 向真值靠，
-      // 只前进不后退，逐字整行同一真值，人声开口整行跳转逐字扫亮。
+      // 动态纠偏：样本真值与外推差多少，锚点每拍向真值靠，只前进不后退，
+      // 逐字整行同一真值。慢纠偏增益 0.35、限速 40ms/秒、单拍上限 15ms；
+      // 起播/seek 后头 2 秒快窗增益 0.5、限速 150ms/秒、单拍上限 25ms，
+      // 偏差超 100ms 且帧已实际流过锚点 30ms 以上时硬重锚一次。
       if let truth = samplePosition(), truth.isFinite,
          abs(truth - extrapolated) <= 0.35 {
-        // 纠偏按时间限速不按调用次数：调用越频挪得越快是抖动源。
-        // 死区 4ms 内不动，增益 0.35，速率上限 40ms/秒、单拍上限 15ms。
         let now = CACurrentMediaTime()
+        let inFastWindow = desiredPlaying && now < fastCorrectionUntil
+          && abs(Double(currentRate) - 1) < 0.01
+        var error = truth - extrapolated
+        // 硬重锚只挪外推锚 mediaAnchor，绝不调 anchor(truth)：那会重置
+        // 样本锚并把 lastKnownPosition 拉回去。真值锚不可变，纠偏只挪
+        // 外推锚，偏差才真实收敛（旧实现同挪样本锚，偏差永不收敛）。
+        if inFastWindow, hardReanchorPending, abs(error) > 0.10,
+           now - lastHardReanchorWall >= 2.0,
+           let renderer {
+          let clock = renderer.sampleClock()
+          if clock.rate > 0,
+             Double(clock.frames - sampleAnchorFrames) / clock.rate >= 0.03 {
+            mediaAnchor += error
+            hardReanchorPending = false
+            lastHardReanchorWall = now
+            lastCorrectionWall = now
+            error = 0
+          }
+        }
+        if now >= fastCorrectionUntil { hardReanchorPending = false }
+        // 纠偏按时间限速不按调用次数：调用越频挪得越快是抖动源。死区 4ms。
         let dt = lastCorrectionWall > 0 ? now - lastCorrectionWall : 0.25
-        if dt >= 0.05, abs(truth - extrapolated) > 0.004 {
+        if dt >= 0.05, abs(error) > 0.004 {
           lastCorrectionWall = now
-          let cap = min(0.015, max(0.002, dt * 0.04))
-          let correction = max(-cap, min(cap, (truth - extrapolated) * 0.35))
-          mediaAnchor += correction
-          sampleAnchorPosition += correction
+          let gain = inFastWindow ? 0.5 : 0.35
+          let cap = inFastWindow
+            ? min(0.025, dt * 0.15)
+            : min(0.015, max(0.002, dt * 0.04))
+          mediaAnchor += max(-cap, min(cap, error * gain))
         }
         let corrected = mediaAnchor + (CACurrentMediaTime() - wallAnchor) * Double(currentRate)
         lastKnownPosition = max(lastKnownPosition, corrected)
@@ -486,7 +524,9 @@ final class AetherPlayerModule: RCTEventEmitter {
       // 落地由 finishSeek 按真实状态统一发布，避免缓冲翻两次。
       guard self.pendingSeekTarget == nil else { return }
       if player.isPlaying() {
+        let wasPlaying = self.currentState == "playing"
         self.anchor(position: self.audiblePosition(max(0, player.currentPlaybackTime)))
+        if !wasPlaying { self.beginFastCorrection() }
         self.emitState("playing")
       } else if self.currentState == "playing" {
         _ = self.readPosition()
@@ -499,6 +539,8 @@ final class AetherPlayerModule: RCTEventEmitter {
         self.emitState("buffering")
       } else if self.currentState == "buffering", self.pendingSeekTarget == nil {
         // seek 在途不提前翻 playing：翻了又 stalled 就是第二次缓冲显示。
+        // 缓冲恢复不重锚（保留偏差给快纠偏处理），只布防快窗。
+        if player.isPlaying() { self.beginFastCorrection() }
         self.emitState(player.isPlaying() ? "playing" : "paused", force: true)
       }
     }
@@ -558,6 +600,7 @@ final class AetherPlayerModule: RCTEventEmitter {
     // seek 落地重锚同样扣输出延迟，歌词从可听位置走不提前。
     let position = audiblePosition(rawPosition)
     anchor(position: position)
+    if desiredPlaying { beginFastCorrection() }
     sendEvent([
       "type": "seekLanded",
       "position": position,
@@ -592,6 +635,7 @@ final class AetherPlayerModule: RCTEventEmitter {
               player.isPlaying(),
               !player.loadState.contains(.stalled) else { return }
         self.anchor(position: self.audiblePosition(max(0, player.currentPlaybackTime)))
+        self.beginFastCorrection()
         self.emitState("playing", force: true)
       }
     }
@@ -612,6 +656,9 @@ final class AetherPlayerModule: RCTEventEmitter {
       self.loadGeneration += 1
       let generation = self.loadGeneration
       self.teardownPlayer()
+      self.cancelFastCorrection()
+      self.sampleAnchorFrames = -1
+      self.lastCorrectionWall = 0
       self.lastKnownPosition = 0
       self.lastKnownDuration = 0
       self.lastEmittedState = nil
@@ -676,6 +723,7 @@ final class AetherPlayerModule: RCTEventEmitter {
     DispatchQueue.main.async { [weak self] in
       guard let self else { resolve(nil); return }
       self.desiredPlaying = false
+      self.cancelFastCorrection()
       _ = self.readPosition()
       self.player?.pause()
       self.emitState("paused")
@@ -744,6 +792,7 @@ final class AetherPlayerModule: RCTEventEmitter {
         return
       }
       self.seekGeneration += 1
+      self.cancelFastCorrection()
       let seekGen = self.seekGeneration
       self.pendingSeekTarget = position.doubleValue
       self.pendingSeekResolve = resolve

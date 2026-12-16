@@ -2,7 +2,6 @@ import { getMusicUrlInfo } from '@/core/music'
 import { getNextPlayMusicInfo, resetRandomNextMusicInfo } from '@/core/player/player'
 import playerState from '@/store/player/state'
 import settingState from '@/store/setting/state'
-import { prefetchNativeFlacPlayback } from '@/plugins/player/nativeFlac'
 
 
 const preloadMusicInfo = {
@@ -20,10 +19,9 @@ const resetPreloadInfo = () => {
   preloadMusicInfo.info = null
   preloadMusicInfo.isLoading = false
 }
-const warmPreloadUrl = async(musicInfo: LX.Player.PlayMusic, url: string, quality?: LX.Quality | null) => {
+const warmPreloadUrl = async(_musicInfo: LX.Player.PlayMusic, _url: string, _quality?: LX.Quality | null) => {
   // AE 路径预载只取 URL 进缓存即可：此前 isCached+HEAD 预热对 AE
   // 起播毫无作用，HEAD 失败还会触发重新取链白烧插件额度/撞 429。
-  await prefetchNativeFlacPlayback(musicInfo, url, quality)
 }
 const preloadNextMusicUrl = async(curTime: number) => {
   if (preloadMusicInfo.isLoading || curTime - preloadMusicInfo.preProgress < 2) return

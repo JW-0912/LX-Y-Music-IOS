@@ -119,7 +119,6 @@ const defaultSetting: LX.AppSetting = {
   'player.isEnableAudioPreload': false,
   'player.cacheSize': '1024',
   'player.isEnableAudioOffload': false,
-  'player.useNativeFlacPlayer': false,
   'player.isShowLyricTranslation': true,
   'player.isShowLyricRoma': false,
   'player.isShowNotificationImage': true,

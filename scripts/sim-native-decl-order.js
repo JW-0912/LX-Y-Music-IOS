@@ -135,9 +135,8 @@ const collectViolations = (src) => {
     }
   })
 
-  // —— 静态变量同样不能先用后声明（CI 实证 2026-10-06：LXNowPlayingLastPublishAtMs
-  //    声明在 LXApplyNowPlayingInfo 之前、却被更早定义的看门狗使用 →
-  //    error: use of undeclared identifier）——
+  // —— 静态变量同样不能先用后声明（CI 实证 2026-10-06：静态变量声明在使用点
+  //    之后 → error: use of undeclared identifier）——
   const staticDeclLine = new Map()
   lines.forEach((line, idx) => {
     const m = line.match(/^\s*static\s+[^=(){};]*?\b(\w+)\s*[=;]/)
@@ -174,12 +173,12 @@ const realViolations = collectViolations(raw)
 
 let tamperCaught = false
 let tamperDetail = ''
-const declLine = 'static void LXApplyNowPlayingInfo(void);\n'
+const declLine = 'static void LXReassertNowPlayingSession(NSString *reason);\n'
 if (!raw.includes(declLine)) {
-  tamperDetail = '找不到 LXApplyNowPlayingInfo 前置声明（契约锚点失效）'
+  tamperDetail = '找不到 LXReassertNowPlayingSession 前置声明（契约锚点失效）'
 } else {
   const v = collectViolations(raw.replace(declLine, ''))
-  const hit = v.find((x) => x.name === 'LXApplyNowPlayingInfo')
+  const hit = v.find((x) => x.name === 'LXReassertNowPlayingSession')
   tamperCaught = Boolean(hit)
   tamperDetail = hit ? `已拦下（行 ${hit.line}）` : '未拦下'
 }
@@ -196,19 +195,19 @@ if (realViolations.length) {
 }
 console.log('')
 console.log('反例自检')
-console.log(`${tamperCaught ? 'PASS' : 'FAIL'}  拿掉 LXApplyNowPlayingInfo 前置声明 —— ${tamperDetail}`)
+console.log(`${tamperCaught ? 'PASS' : 'FAIL'}  拿掉 LXReassertNowPlayingSession 前置声明 —— ${tamperDetail}`)
 // 反例自检 2：把静态变量声明挪到使用之后（复现 2026-10-06 CI 失败：use of undeclared identifier）
 let staticTamperCaught = false
 let staticTamperDetail = ''
-const staticDecl = 'static double LXNowPlayingLastPublishAtMs = 0;\n'
+const staticDecl = 'static BOOL LXNowPlayingHasPlaybackSession = NO;\n'
 if (!raw.includes(staticDecl)) {
-  staticTamperDetail = '找不到 LXNowPlayingLastPublishAtMs 声明（契约锚点失效）'
+  staticTamperDetail = '找不到 LXNowPlayingHasPlaybackSession 声明（契约锚点失效）'
 } else {
   const moved = raw
     .replace(staticDecl, '')
     .replace('static void LXApplyNowPlayingInfo(void) {', staticDecl + '\nstatic void LXApplyNowPlayingInfo(void) {')
   const v = collectViolations(moved)
-  const hit = v.find((x) => x.name === 'LXNowPlayingLastPublishAtMs' && x.kind === 'static')
+  const hit = v.find((x) => x.name === 'LXNowPlayingHasPlaybackSession' && x.kind === 'static')
   staticTamperCaught = Boolean(hit)
   staticTamperDetail = hit ? `已拦下（使用在第 ${hit.line} 行、声明在第 ${hit.declLine} 行）` : '未拦下'
 }

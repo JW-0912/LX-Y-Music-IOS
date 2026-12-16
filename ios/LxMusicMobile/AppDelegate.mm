@@ -36,12 +36,6 @@
 #define LX_HAS_LIBFLAC 0
 #endif
 
-#if __has_include(<Libmpv/client.h>)
-#import <Libmpv/client.h>
-#define LX_HAS_LIBMPV 1
-#else
-#define LX_HAS_LIBMPV 0
-#endif
 
 static NSData *LXBase64Decode(NSString *value) {
   if (value == nil) return [NSData data];
@@ -715,11 +709,6 @@ static id LXNowPlayingScreenObserver = nil;
 static id LXNowPlayingRouteObserver = nil;
 static id LXNowPlayingInterruptionObserver = nil;
 static NSString * const LXRemoteCommandNotificationName = @"LXRemoteCommand";
-// 「卡片显示态 vs 引擎真值」探针（原生 → JS）：看门狗每拍请求一次，JS 收到后立即把
-// 引擎真实播放态回传（见 LXReportNowPlayingPlaybackTruth）。之所以必须由原生发起：
-// JS 的 1s 慢校准 tick 在 App 非 active（控制中心打开 / 后台播放）时按耗电策略停摆，
-// 而卡片失效恰恰只在这两个场景被用户看到；原生事件不依赖 JS 定时器。
-static NSString * const LXNowPlayingTruthProbeNotificationName = @"LXNowPlayingTruthProbe";
 static BOOL LXRemoteCommandHandlersInstalled = NO;
 // 最近一次收到遥控命令（播放/暂停/切歌/拖进度）的时间戳（CACurrentMediaTime 毫秒）。
 // 卡片重绘靠「把 playbackState 切到相反值再切回」实现，翻转期间控制中心 / 灵动岛的
@@ -739,8 +728,7 @@ static const double LXNowPlayingCommandSafetyGapMs = 250.0;
 // 翻转（立刻恢复真实播放态）并把 flip=1 写进 ###LXRemote### 日志，便于真机归因。
 static const double LXNowPlayingCardRepaintFlipMs = 60.0;
 static double LXNowPlayingCardRepaintFlipUntilMs = 0;
-// 封面重绘翻转的假状态窗口（0.15s 延迟 + 0.08s 翻转）：收敛看门狗在这段时间内不得判定
-// 「漂移」，否则会把正在翻转的假状态当成错误去纠正，与翻转互相打架。
+// 封面重绘翻转的假状态窗口（0.15s 延迟 + 0.08s 翻转）。
 // 注意：这里不查询 AVAudioSession 的激活态（iOS 26 SDK 无 isActive 选择器，见下方修复注释）。
 static const double LXNowPlayingArtworkRepaintFlipMs = 230.0;
 static double LXNowPlayingArtworkRepaintFlipUntilMs = 0;
@@ -764,7 +752,7 @@ static void LXQueueNowPlayingLyricRedraw(void);
 static void LXForceNowPlayingCardRepaint(void);
 static NSObject *LXLyricLock(void);
 // 引擎播放真值（原生侧、不依赖 JS 桥）：由 RNTP 生命周期事件维护（见
-// LXHandleTrackPlayerLifecycleNotification）。看门狗在 JS 线程停摆 / 回传丢失时用它兜底。
+// LXHandleTrackPlayerLifecycleNotification）。生命周期事件驱动的真值纠正与会话重绑用它判定。
 static BOOL LXNowPlayingEnginePlaying = NO;
 // AE 会话是否接管中（loading/playing/paused/buffering）。AE 与 RNTP 共用同一
 // 生命周期通知名且此前不带来源：AE 出声期间 RNTP reset/state(idle/paused)
@@ -772,16 +760,6 @@ static BOOL LXNowPlayingEnginePlaying = NO;
 // AVPlayer 会话）显示在播、控制中心（本中心）却「未在播放」的直因。
 // 来源打标后，AE 接管期间 RNTP 生命周期一律忽略；AE idle/stopped 才交还。
 static BOOL LXAetherSessionActive = NO;
-// 最近一次真正发布 nowPlayingInfo 的时刻（CACurrentMediaTime 毫秒）。
-// 看门狗据此只在「JS 侧已经静默 >5s」时才接管重发：JS 正常发布时原生不插手
-// （避免每 3s 的无谓重发干扰用户按压/拖进度），JS 停摆或发布丢失时原生 5s 内接管。
-// ⚠️ 必须在这里（文件前部）声明：看门狗（LXReconcileNowPlayingCardNow）先于
-// LXApplyNowPlayingInfo 定义，ObjC++ 里变量同样不能先用后声明（CI 实证）。
-static double LXNowPlayingLastPublishAtMs = 0;
-// 会话重绑时强制发布一次（绕过 AE 接管期间的常规不写）：自检实证 AE paused
-// 时 center 里 info=8/state=paused/rate=0 都在、最近发布却停在 183s 前，
-// 系统已把卡片/灵动岛撤下而我们从不重发——重绑必须真发，不能空转。
-static BOOL LXNowPlayingForcePublish = NO;
 // —— 媒体卡片自检（设置页「媒体卡片自检」按钮）用的计数器 ——
 // 收到遥控命令的次数：切到控制中心按一下按钮后看它是否 +1 —— 不涨说明系统没把
 // 按键送到 App（系统侧问题），涨了而卡片不动说明是发布/渲染侧。
@@ -791,13 +769,12 @@ static NSUInteger LXRemoteCommandRecvCount = 0;
 static double LXNowPlayingLastScreenBrightness = 1.0;
 // 会话重绑次数：诊断页可见，用于判断自愈是否在跑
 static NSUInteger LXNowPlayingSessionReassertCount = 0;
-static void LXReportNowPlayingEngineTruthFromLifecycle(void);
 static void LXReinstallRemoteCommandHandlers(void);
 static void LXReassertNowPlayingSession(NSString *reason);
 // 原生时钟外推位置（秒）：重发 / 纠正卡片前刷新进度基线（定义在文件后部歌词时钟区块）
 static double LXNowPlayingCurrentElapsedSec(void);
 static void LXRefreshNowPlayingElapsedBaselineFromClock(void);
-// 当前卡片速率（看门狗收敛/真值纠正打点用；定义在播放态发布区块之前必须先声明）
+// 当前卡片速率（真值纠正打点用；定义在播放态发布区块之前必须先声明）
 static NSNumber *LXCurrentNowPlayingRate(void);
 // 屏幕/音频路由变化后重新判定 8.3Hz 歌词时钟是否该跑（熄屏且无蓝牙歌词可送车机时停钟）
 static void LXUpdateNowPlayingLyricTimerVisibility(void);
@@ -823,9 +800,6 @@ static double LXNowPlayingElapsedSnapshotAtMs = 0;
 // ageMs（JS Date.now 往返年龄）换算为「now − 年龄」的等价戳；都无 → 0。
 static double LXResolveElapsedSnapshotAtMs(NSDictionary *payload, double nowMs);
 static void LXEndReceivingRemoteControlEvents(void);
-// 看门狗（LXReconcileNowPlayingCardNow）在 LXApplyNowPlayingInfo 定义之前调用它：.mm 是 ObjC++，
-// 缺前置声明会直接编译失败（CI run#951/#952 即此）。新增「声明顺序」契约脚本守护。
-static void LXApplyNowPlayingInfo(void);
 
 static void LXPostRemoteCommandNotification(NSString *command, NSDictionary *extra) {
   NSMutableDictionary *userInfo = [NSMutableDictionary dictionaryWithDictionary:extra ?: @{}];
@@ -1031,144 +1005,6 @@ static MPNowPlayingPlaybackState LXResolveNowPlayingPublishStateLocked(void) {
   }
 }
 
-// —— 卡片收敛看门狗 ——
-// 卡片是「系统持有的一份副本」：任何一次没落地的写入（后台线程写 MediaPlayer 被系统忽略、
-// 翻转被封面换代打断、系统回收媒体会话）都会让它与真实状态漂移，而漂移之后**没有任何自愈
-// 路径** —— 无歌词 / 稀疏歌词的歌尤其明显（用户 2026-10-05：正常一段时间又失效）。
-// 这里在主线程以 3s 低频核对（只在有卡片时运行，代价可忽略）：不一致就重发，并打一行
-// ###LXNowPlaying### reconcile 说明坏在哪，既保证收敛，也让真机日志一次定位。
-static dispatch_source_t LXNowPlayingReconcileTimer = nil;
-static void LXReconcileNowPlayingCardNow(void);
-
-static void LXStopNowPlayingReconcileTimer(void) {
-  if (LXNowPlayingReconcileTimer == nil) return;
-  dispatch_source_cancel(LXNowPlayingReconcileTimer);
-  LXNowPlayingReconcileTimer = nil;
-}
-
-static void LXStartNowPlayingReconcileTimer(void) {
-  if (LXNowPlayingReconcileTimer != nil) return;
-  if (![NSThread isMainThread]) {
-    dispatch_async(dispatch_get_main_queue(), ^{ LXStartNowPlayingReconcileTimer(); });
-    return;
-  }
-  dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
-  dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), (uint64_t)(3.0 * NSEC_PER_SEC), (uint64_t)(0.5 * NSEC_PER_SEC));
-  dispatch_source_set_event_handler(timer, ^{ LXReconcileNowPlayingCardNow(); });
-  LXNowPlayingReconcileTimer = timer;
-  dispatch_resume(timer);
-}
-
-
-static void LXReconcileNowPlayingCardNow(void) {
-  if (![NSThread isMainThread]) {
-    dispatch_async(dispatch_get_main_queue(), ^{ LXReconcileNowPlayingCardNow(); });
-    return;
-  }
-  BOOL hasInfo = NO;
-  @synchronized (LXLyricLock()) { hasInfo = LXNowPlayingInfoCache.count > 0; }
-  if (!hasInfo) {
-    // 缓存被清但会话/引擎还在（换歌 reset 迟到清缓存）：不能停表自杀，
-    // 否则探针与自愈全停、卡片永久「未在播放」。继续探针，JS 回传在播时
-    // 会重发元数据把缓存建回来；真无会话才停表。
-    if (LXNowPlayingHasPlaybackSession || LXNowPlayingEnginePlaying || LXAetherSessionActive) {
-      [[NSNotificationCenter defaultCenter] postNotificationName:LXNowPlayingTruthProbeNotificationName object:nil];
-      LXReportNowPlayingEngineTruthFromLifecycle();
-      return;
-    }
-    LXStopNowPlayingReconcileTimer();
-    return;
-  }
-  // 引擎真值探针：看门狗自身只能比对「App 侧状态 vs 卡片状态」，两者同源 —— 某次状态
-  // 发布丢失（缓冲→恢复、中断、翻转窗口、桥序）时内部状态与卡片会一起停在旧态，看门狗
-  // 看不出任何漂移，而引擎其实还在播：用户看到的就是「有声音、进度条停走、按钮按了没
-  // 反应」。引擎是唯一独立真值，这里每拍（3s）请求 JS 回传一次；原生连续两次确认同一
-  // 方向的漂移（≥2s）才纠正，避免把「发布在途」误判成漂移。
-  [[NSNotificationCenter defaultCenter] postNotificationName:LXNowPlayingTruthProbeNotificationName object:nil];
-  // 原生兜底真值（不依赖 JS 回传）：RNTP 生命周期最近一次报告引擎在播时，走同一个纠正
-  // 入口（内置 ≥2s 防抖）。JS 线程停摆 / 事件丢失时这条链路仍然有效。
-  LXReportNowPlayingEngineTruthFromLifecycle();
-  // 翻转窗口内系统持有的就是「假状态」，此时比对会把正常翻转误判成漂移
-  double nowMs = CACurrentMediaTime() * 1000.0;
-  if (nowMs < LXNowPlayingCardRepaintFlipUntilMs || nowMs < LXNowPlayingArtworkRepaintFlipUntilMs) return;
-
-  // —— 卡片状态收敛（每拍 3s；重构：发布权从 JS 链路收归原生）——
-  // iOS 忽略第三方 App 的 playbackState（缺 entitlement，真机日志实证：
-  // `[MRNowPlaying] Ignoring setPlaybackState …`），卡片状态**完全**由我们发布的
-  // nowPlayingInfo（PlaybackRate / ElapsedPlaybackTime）决定。而「发布」过去分散在 JS 的
-  // 播放/暂停/歌词/进度链路里：只要那条链路有一次没发（丢失 / 被换源闸门丢弃 / JS 停摆 /
-  // 系统副本过期），卡片就会永久停在旧状态 —— 有声音、按钮方向反、进度条停走，只有
-  // 重建会话（重启 App / 切前台）才恢复。现在把发布收归原生看门狗：
-  //   · 引擎真值说在播 → 每拍用原生时钟刷新进度基线并重发信息（不再依赖任何 JS 发布）；
-  //   · 与内部态/速率不一致 → 走下面的漂移纠正（≥2s 防抖 + 硬重建）。
-  // 于是「卡片 == 引擎真值」由原生每 3s 收敛一次，任何一次 JS 发布丢失都只影响 ≤3s。
-  static NSUInteger lxConvergeTick = 0;
-  lxConvergeTick += 1;
-  if (LXNowPlayingEnginePlaying) {
-    // JS 侧正常发布时原生不插手：只在「JS 已静默 >5s」（发布丢失 / JS 停摆 / 无歌词歌
-    // 没有逐行发布）时接管，刷新进度基线并重发 —— 既保证卡片 ≤5s 收敛到真值，又避免
-    // 每 3s 的无谓重发去干扰用户按压 / 拖进度。
-    double sincePublishMs = nowMs - LXNowPlayingLastPublishAtMs;
-    BOOL jsSilent = LXNowPlayingLastPublishAtMs <= 0 || sincePublishMs > 5000.0;
-    if (jsSilent) {
-      LXRefreshNowPlayingElapsedBaselineFromClock();
-      LXApplyNowPlayingInfo();
-      // 打点数据持锁读：歌词时钟线程可能正在改缓存（NSMutableDictionary 非线程安全）
-      unsigned long lxLogInfoCount = 0;
-      @synchronized (LXLyricLock()) { lxLogInfoCount = LXNowPlayingInfoCache.count; }
-      NSLog(@"###LXNowPlaying### converge engine=1 internal=%ld rate=%.2f info=%lu silentMs=%.0f",
-            (long)LXNowPlayingState, LXCurrentNowPlayingRate().doubleValue,
-            lxLogInfoCount, LXNowPlayingLastPublishAtMs > 0 ? sincePublishMs : -1.0);
-    } else if ((lxConvergeTick % 5) == 0) {
-      // 心跳（每 5 拍 15s 一行）：证明看门狗活着、且 JS 发布是新鲜的
-      unsigned long lxLogInfoCount = 0;
-      @synchronized (LXLyricLock()) { lxLogInfoCount = LXNowPlayingInfoCache.count; }
-      NSLog(@"###LXNowPlaying### converge engine=1 internal=%ld rate=%.2f info=%lu silentMs=%.0f",
-            (long)LXNowPlayingState, LXCurrentNowPlayingRate().doubleValue,
-            lxLogInfoCount, sincePublishMs);
-    }
-    // —— 周期性会话重绑（每 5 拍 ≈15s）——
-    // 2026-10-06 真机实证（用户自检报告）：失效时「收到遥控命令 = 0」= 系统没把按键送到
-    // App（卡片与我们会话的绑定掉了）；手工「重建会话」（激活会话 + **重挂命令目标** + 重发）
-    // 立即恢复投递 —— 说明系统侧绑定确实会掉，而重挂是唯一有效的修复动作。
-    // 用户要求「进控制中心 / 灵动岛 / 锁屏控制中心之前就重绑」：
-    //   · 控制中心 / 锁屏：UIApplicationWillResignActiveNotification 那一拍已即时重绑；
-    //   · 动态岛的展开没有任何公开通知可观测 → 用本周期兜住（15s 一次，代价仅 6 次
-    //     removeTarget/addTarget + 一次 setActive:YES，全部主队列瞬时完成）。
-    if ((lxConvergeTick % 5) == 0) {
-      LXReassertNowPlayingSession(@"periodic");
-    }
-  } else if (LXAetherSessionActive && (lxConvergeTick % 5) == 0) {
-    // AE paused 时系统会撤下卡片/灵动岛（自检：info 在、rate=0、发布停在
-    // 183s 前）。每 15s 重绑一次（激活会话+强制重发暂停卡），把卡片留住。
-    LXReassertNowPlayingSession(@"ae-paused-retain");
-  }
-
-  MPNowPlayingInfoCenter *center = [MPNowPlayingInfoCenter defaultCenter];
-  MPNowPlayingPlaybackState expected = MPNowPlayingPlaybackStateUnknown;
-  BOOL infoMissing = NO;
-  unsigned long infoCount = 0;
-  @synchronized (LXLyricLock()) {
-    expected = LXResolveNowPlayingPublishStateLocked();
-    infoCount = LXNowPlayingInfoCache.count;
-    infoMissing = (infoCount > 0 && center.nowPlayingInfo == nil);
-  }
-  MPRemoteCommandCenter *commandCenter = [MPRemoteCommandCenter sharedCommandCenter];
-  BOOL stateDrift = (center.playbackState != expected);
-  BOOL commandsDrift = !commandCenter.playCommand.enabled || !commandCenter.nextTrackCommand.enabled;
-  if (!stateDrift && !infoMissing && !commandsDrift) return;
-
-  NSLog(@"###LXNowPlaying### reconcile stateDrift=%d infoMissing=%d commandsDrift=%d expected=%ld published=%ld internal=%ld info=%lu",
-        stateDrift ? 1 : 0, infoMissing ? 1 : 0, commandsDrift ? 1 : 0,
-        (long)expected, (long)center.playbackState, (long)LXNowPlayingState, infoCount);
-  // 播放态下修复卡片时顺手确保音频会话是激活的（不再查询 isActive：iOS 26 SDK 无该选择器，
-  // CI run#954 实测 `no visible @interface for AVAudioSession declares the selector isActive`）。
-  // setActive:YES 幂等，且只在「检测到漂移」这种低频路径调用。
-  if (LXNowPlayingState == MPNowPlayingPlaybackStatePlaying) LXActivateAudioSessionForPlayback();
-  // 重发一次即可把信息 / 播放态 / 命令可用性全部拉回（内部会走 LXSyncRemoteCommandAvailability）
-  LXApplyNowPlayingInfo();
-}
-
 static void LXApplyNowPlayingInfo(void) {
   // MediaPlayer 的接口（MPNowPlayingInfoCenter / MPRemoteCommandCenter）必须在主线程使用：
   // 歌词时钟跑在专用后台串行队列（com.lxmusic.nowplaying.lyric），它每次歌词换行都会走到这里。
@@ -1178,10 +1014,8 @@ static void LXApplyNowPlayingInfo(void) {
     dispatch_async(dispatch_get_main_queue(), ^{ LXApplyNowPlayingInfo(); });
     return;
   }
-  LXNowPlayingForcePublish = NO;
   @synchronized (LXLyricLock()) {
     MPNowPlayingInfoCenter *center = [MPNowPlayingInfoCenter defaultCenter];
-    LXNowPlayingLastPublishAtMs = CACurrentMediaTime() * 1000.0;
     MPNowPlayingPlaybackState publishState = LXResolveNowPlayingPublishStateLocked();
     if (LXNowPlayingInfoCache.count) {
       NSMutableDictionary *publishInfo = [LXNowPlayingInfoCache mutableCopy];
@@ -1208,10 +1042,6 @@ static void LXApplyNowPlayingInfo(void) {
     }
     LXSyncRemoteCommandAvailability();
   }
-  // 有卡片就确保看门狗在跑（幂等）；没有卡片时由看门狗自己停表
-  BOOL hasCard = NO;
-  @synchronized (LXLyricLock()) { hasCard = LXNowPlayingInfoCache.count > 0; }
-  if (hasCard) LXStartNowPlayingReconcileTimer();
 }
 
 static void LXBeginReceivingRemoteControlEvents(void) {
@@ -1517,17 +1347,13 @@ static void LXSetNowPlayingPlaybackState(MPNowPlayingPlaybackState state, NSDict
 }
 
 // —— 卡片显示态「引擎真值」自愈 ——
-// JS 收到 LXNowPlayingTruthProbeNotificationName 事件后立即回传引擎真实播放态
-// （getPlaybackEngineState，AVPlayer / nativeFlac 两条引擎都算）。
-// 为什么需要它：3s 收敛看门狗（LXReconcileNowPlayingCardNow）只能比对
-// 「App 侧缓存态 vs 系统卡片态」——两者同源。一次状态发布丢失（缓冲→恢复、音频中断、
-// 翻转窗口、桥序颠倒、JS 定时器停摆）会让内部状态与卡片**一起**停在旧态，看门狗
-// 报不出漂移，而引擎还在出声：用户看到的正是「有声音、进度条停走、按钮按了没反应」，
-// 且此后没有任何自愈路径（重启软件才恢复）。引擎是唯一独立真值。
-// 防抖：同一方向的漂移必须连续 ≥2s（探针 3s 一拍，即连续两次回传）才纠正 ——
-// 单次回传可能撞上发布在途/翻转窗口，不是真漂移。
-// 判定包含两种漂移：① 内部播放态与引擎相反；② 引擎在播但缓存速率 ≤ 0（见下方
-// 卡片状态真实来源的注释：速率 0 = 卡片被判成暂停）。
+// 引擎进入播放的生命周期事件（LXHandleTrackPlayerLifecycleNotification）驱动：
+// 一次状态发布丢失（缓冲→恢复、音频中断、翻转窗口、桥序颠倒）会让内部状态与
+// 卡片一起停在旧态，而引擎还在出声。引擎是唯一独立真值，这里以它为准纠正。
+// 防抖：同一方向的漂移必须连续 ≥2s 才纠正（进入播放后立即 + 2.2s 后各喂一次），
+// 单次喂入可能撞上发布在途/翻转窗口，不是真漂移。
+// 判定包含两种漂移：① 内部播放态与引擎相反；② 引擎在播但缓存速率 ≤ 0（速率 0 =
+// 卡片被判成暂停）。
 static double LXNowPlayingTruthDriftSinceMs = 0;
 static BOOL LXNowPlayingTruthDriftValue = NO;
 
@@ -1619,25 +1445,9 @@ static void LXReassertNowPlayingSession(NSString *reason) {
   LXBeginReceivingRemoteControlEvents();
   LXReinstallRemoteCommandHandlers();
   LXRefreshNowPlayingElapsedBaselineFromClock();
-  LXNowPlayingForcePublish = YES;
   LXApplyNowPlayingInfo();
   // 重绘翻转（iOS 忽略第三方 playbackState，实际是空操作；保留以兼容旧系统行为）
   LXForceNowPlayingCardRepaint();
-}
-
-// 看门狗每拍调用的原生兜底真值入口（不依赖 JS 回传）：把生命周期给出的引擎真值
-// 喂给纠正入口 —— **只喂正向**（在播 → 卡片必须显示播放中；已停方向由 JS 探针
-// 带用户意图 + 显式 pause 发布承担，双向喂入会交替重置防抖）。
-// RNTP 补丁在每次 AVPlayer 状态变化时都会发生命周期事件（原生 NSNotification，不经 JS 桥），
-// 所以这个真值不会丢；nativeFlac 接管会话期间必须跳过 —— 那时 TrackPlayer 已 reset，
-// 它的状态不代表出声引擎（那个路径走 JS 探针回传 + JS 侧自身的发布）。
-static void LXReportNowPlayingEngineTruthFromLifecycle(void) {
-  if (LXStreamingFlacOwnsAudioSession) return;
-  // 只报正向真值：负向（已停）由 JS 探针（带用户意图）与显式 pause 发布
-  // 承担。此前每拍先报 lifecycle 的 NO、JS 探针随后报 YES，两方向交替
-  // 重置真值防抖计时，≥2s 纠正永远等不到，卡片永久停在错误态。
-  if (!LXNowPlayingEnginePlaying) return;
-  LXReportNowPlayingPlaybackTruth(YES, @{});
 }
 
 static void LXClearNowPlayingInfo(void) {
@@ -1654,7 +1464,6 @@ static void LXClearNowPlayingInfo(void) {
     LXNowPlayingElapsedSnapshotAtMs = 0;
     LXClearNowPlayingLyricLines();
     LXApplyNowPlayingInfo();
-    LXStopNowPlayingReconcileTimer();
   }
   // 停止 / 销毁播放会话：停掉 8.3Hz 歌词时钟（state=Stopped，守卫会停钟）。
   // 放在锁外调用——LXSyncNowPlayingLyricTimer 内部走 LXLyricLock 保护的启动路径，
@@ -1675,7 +1484,7 @@ static void LXHandleTrackPlayerLifecycleNotification(NSNotification *notificatio
   if (isAether && [event isEqualToString:@"state"]) {
     NSString *aeState = [userInfo[@"state"] isKindOfClass:[NSString class]] ? userInfo[@"state"] : @"";
     // "stopped" = 一首播完（AE .ended），引擎与会话都还在，下一首马上 load：
-    // 此时若把 AE 标成「未接管」，看门狗（每 3s）与 JS 的 play/pause 发布就会在
+    // 此时若把 AE 标成「未接管」，JS 的 play/pause 发布就会在
     // 切歌间隙直接写共享 center（缓存为空时写 nil），把 AE 的卡片打空、按钮变灰；
     // 新歌起播后 AE 认为信息已暂存过而不再重发，卡片就一直空白直到重启 App。
     // 只有 "idle"（引擎被 reset，切回 RNTP 前）才交还卡片写权。
@@ -1686,7 +1495,7 @@ static void LXHandleTrackPlayerLifecycleNotification(NSNotification *notificatio
   if (!isAether) LXStreamingFlacOwnsAudioSession = NO;
 
   // 引擎播放真值（原生侧、不依赖 JS）：只有 "state" 事件能声明「在播」，其余
-  // （destroy / reset / stop / error）一律清掉。看门狗据此在 JS 链路无声时兜底纠正卡片。
+  // （destroy / reset / stop / error）一律清掉。真值纠正与会话重绑据此判定。
   if ([event isEqualToString:@"state"]) {
     NSString *engineStateName = [userInfo[@"state"] isKindOfClass:[NSString class]] ? userInfo[@"state"] : @"";
     BOOL wasEnginePlaying = LXNowPlayingEnginePlaying;
@@ -1699,7 +1508,7 @@ static void LXHandleTrackPlayerLifecycleNotification(NSNotification *notificatio
       LXNowPlayingEnginePlaying = NO;
     }
     // loading/buffering：保持上一真值。缓冲不是暂停，把真值打成 NO 会让
-    // 看门狗/探针把卡片纠成暂停，恢复出声再纠回，状态来回翻。
+    // 真值纠正把卡片纠成暂停，恢复出声再纠回，状态来回翻。
     if (isAether && [engineStateName isEqualToString:@"paused"]) {
       // 暂停瞬间 AE 会话被系统撤卡：稍等 AE claim/restage 落地后重绑补发
       // 暂停卡，锁屏/控制中心/灵动岛保留（不再变「未在播放」）。
@@ -1709,7 +1518,7 @@ static void LXHandleTrackPlayerLifecycleNotification(NSNotification *notificatio
     }
     if (LXNowPlayingEnginePlaying && !wasEnginePlaying) {
       // 引擎刚进入播放：立即记一次真值（漂移起点），并在防抖窗口后补一刀 ——
-      // 事件驱动比 3s 探针两拍（最坏 ~6s）快得多。典型场景：起播时 JS 的 play 发布
+      // 典型场景：起播时 JS 的 play 发布
       // 丢失（无歌词的歌没有后续逐行发布来改写速率）→ 卡片停在「暂停 + 0:00」。
       LXReportNowPlayingPlaybackTruth(YES, @{});
       dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -6615,20 +6424,9 @@ RCT_REMAP_METHOD(stopNowPlaying, stopNowPlaying:(NSDictionary *)options resolver
   });
 }
 
-// 引擎真值回传（JS → 原生）：由 LXNowPlayingTruthProbeNotificationName 探针触发
-// （见 LXReportNowPlayingPlaybackTruth）。options 与 play/pauseNowPlaying 同形，
-// 纠正播放态时用它刷新进度基线，避免卡片进度回跳。
-RCT_REMAP_METHOD(reportPlaybackTruth, reportPlaybackTruth:(BOOL)isPlaying options:(NSDictionary *)options resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
-  dispatch_async(dispatch_get_main_queue(), ^{
-    LXReportNowPlayingPlaybackTruth(isPlaying, options ?: @{});
-    resolve(nil);
-  });
-}
-
 // 媒体卡片自检：把「卡在哪一层」需要的数据一次性交给 JS（设置页「媒体卡片自检」用）。
 // 判读方式：
 //   · recvCount：切到控制中心按一下按钮后应 +1；不涨 = 系统没把按键送到 App（系统侧）；
-//   · sincePublishMs：App 侧最近一次发布距今；播放中长时间不发布说明发布链停摆；
 //   · internalState / rate / infoCount：卡片被系统看到的展示态（速率 0 = 卡片暂停）；
 //   · sessionActive / receivingRemoteEvents：会话与遥控接收是否还在。
 RCT_REMAP_METHOD(getCardDiagnostics, getCardDiagnosticsWithResolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
@@ -6650,7 +6448,6 @@ RCT_REMAP_METHOD(getCardDiagnostics, getCardDiagnosticsWithResolver:(RCTPromiseR
     out[@"enginePlaying"] = @(LXNowPlayingEnginePlaying);
     out[@"nativeFlacOwnsSession"] = @(LXStreamingFlacOwnsAudioSession);
     out[@"rate"] = LXCurrentNowPlayingRate();
-    out[@"sincePublishMs"] = LXNowPlayingLastPublishAtMs > 0 ? @(nowMs - LXNowPlayingLastPublishAtMs) : @(-1);
     out[@"sessionActive"] = @(LXNowPlayingHasPlaybackSession);
     out[@"receivingRemoteEvents"] = @(LXIsReceivingRemoteControlEvents);
     out[@"recvCount"] = @(LXRemoteCommandRecvCount);
@@ -6760,10 +6557,6 @@ RCT_EXPORT_MODULE();
                                                  name:LXPlayerPositionNotificationName
                                                object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self
-                                             selector:@selector(handleNowPlayingTruthProbe:)
-                                                 name:LXNowPlayingTruthProbeNotificationName
-                                               object:nil];
-    [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(handlePlayerSeeked:)
                                                  name:LXTrackPlayerLifecycleNotificationName
                                                object:nil];
@@ -6780,7 +6573,7 @@ RCT_EXPORT_MODULE();
   // 声明而不发送属于死事件，且避免误导后续接入
   // screen-state 已删除：本工程从未有发送方（详见 sim-background-js-timers 契约），
   // 「熄屏/回屏」统一以 JS 侧 AppState 为准。
-  return @[ @"headphones-disconnected", @"remote-command", @"tabBarCollapseChanged", @"player-position", @"player-seeked", @"now-playing-truth-probe" ];
+  return @[ @"headphones-disconnected", @"remote-command", @"tabBarCollapseChanged", @"player-position", @"player-seeked" ];
 }
 
 // Tab 栏收起状态（原生跟踪器维护，JS 经 tabBarCollapseChanged 事件与 setTabBarExpanded 命令交互）
@@ -6838,16 +6631,6 @@ RCT_EXPORT_MODULE();
     NSLog(@"###LXRemote### flush=%@ age=%.0fms", flushedCommand, nowMs - queuedAtMs.doubleValue);
     [self sendEventWithName:@"remote-command" body:body];
   }
-}
-
-// 「卡片显示态 vs 引擎真值」探针转发（见 LXReportNowPlayingPlaybackTruth）：
-// JS 收到事件后立即回传引擎状态，不依赖 JS 定时器 —— 控制中心打开（App inactive）
-// 与后台播放期间同样有效。
-- (void)handleNowPlayingTruthProbe:(NSNotification *)notification {
-  if (!self.hasListeners) return;
-  dispatch_async(dispatch_get_main_queue(), ^{
-    [self sendEventWithName:@"now-playing-truth-probe" body:nil];
-  });
 }
 
 - (void)startObserving {
@@ -7504,443 +7287,3 @@ static void LXDisableMetalPerformanceHudDiagnostic(void) {
 }
 
 @end
-
-
-
-
-#if LX_HAS_LIBMPV
-@interface MpvPlayerModule : RCTEventEmitter<RCTBridgeModule>
-@property (nonatomic, strong) dispatch_queue_t mpvQueue;
-@property (nonatomic, strong) dispatch_queue_t mpvEventQueue;
-@property (nonatomic, assign) mpv_handle *mpv;
-@property (nonatomic, copy) NSString *currentState;
-@property (nonatomic, copy) NSString *currentURL;
-@property (nonatomic, assign) BOOL hasListeners;
-@property (nonatomic, assign) BOOL fileLoaded;
-@property (nonatomic, assign) BOOL pausedFlag;
-@property (nonatomic, assign) BOOL cacheBuffering;
-@property (nonatomic, assign) BOOL seekingFlag;
-@property (nonatomic, assign) BOOL hasAudioPts;
-@property (nonatomic, assign) double lastKnownPosition;
-@property (nonatomic, assign) double lastKnownDuration;
-@property (nonatomic, assign) float currentVolume;
-@property (nonatomic, assign) float currentRate;
-@property (nonatomic, copy) NSString *lastEmittedState;
-@end
-
-@implementation MpvPlayerModule
-
-RCT_EXPORT_MODULE();
-
-+ (BOOL)requiresMainQueueSetup {
-  return YES;
-}
-
-- (instancetype)init {
-  self = [super init];
-  if (self != nil) {
-    _mpvQueue = dispatch_queue_create("cn.toside.music.mobile.mpv", DISPATCH_QUEUE_SERIAL);
-    _mpvEventQueue = dispatch_queue_create("cn.toside.music.mobile.mpv.events", DISPATCH_QUEUE_SERIAL);
-    _currentState = @"idle";
-    _currentVolume = 1.0f;
-    _currentRate = 1.0f;
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(handleSoundEffectConfigChanged:) name:LXSoundEffectConfigDidChangeNotification object:nil];
-  }
-  return self;
-}
-
-- (void)dealloc {
-  [[NSNotificationCenter defaultCenter] removeObserver:self name:LXSoundEffectConfigDidChangeNotification object:nil];
-  if (_mpv != NULL) mpv_terminate_destroy(_mpv);
-}
-
-- (NSArray<NSString *> *)supportedEvents {
-  return @[@"mpv-player-event"];
-}
-
-- (void)startObserving {
-  self.hasListeners = YES;
-}
-
-- (void)stopObserving {
-  self.hasListeners = NO;
-}
-
-- (void)sendMpvEvent:(NSDictionary *)body {
-  if (!self.hasListeners) return;
-  [self sendEventWithName:@"mpv-player-event" body:body];
-}
-
-- (NSString *)computedMpvState {
-  if (!self.fileLoaded) return @"loading";
-  if (self.cacheBuffering) return @"buffering";
-  if (self.pausedFlag) return @"paused";
-  return @"playing";
-}
-
-- (void)emitComputedState {
-  NSString *state = [self computedMpvState];
-  if ([state isEqualToString:self.lastEmittedState]) return;
-  self.lastEmittedState = state;
-  self.currentState = state;
-  [self sendMpvEvent:@{@"type": @"state", @"state": state,
-    @"position": @(self.lastKnownPosition), @"duration": @(self.lastKnownDuration)}];
-}
-
-- (void)destroyMpvLocked {
-  if (self.mpv != NULL) {
-    mpv_handle *handle = self.mpv;
-    self.mpv = NULL;
-    mpv_terminate_destroy(handle);
-  }
-  self.fileLoaded = NO;
-  self.pausedFlag = NO;
-  self.cacheBuffering = NO;
-  self.seekingFlag = NO;
-  self.hasAudioPts = NO;
-  self.currentURL = nil;
-}
-
-- (void)runMpvEventLoop:(mpv_handle *)handle {
-  while (YES) {
-    mpv_event *event = mpv_wait_event(handle, -1);
-    if (event == NULL) break;
-    if (event->event_id == MPV_EVENT_SHUTDOWN) break;
-    [self handleMpvEvent:event];
-  }
-}
-
-- (void)handleMpvEvent:(mpv_event *)event {
-  switch (event->event_id) {
-    case MPV_EVENT_START_FILE: {
-      self.fileLoaded = NO;
-      self.seekingFlag = NO;
-      self.hasAudioPts = NO;
-      self.lastEmittedState = nil;
-      self.currentState = @"loading";
-      [self sendMpvEvent:@{@"type": @"state", @"state": @"loading",
-        @"position": @(self.lastKnownPosition), @"duration": @(self.lastKnownDuration)}];
-      break;
-    }
-    case MPV_EVENT_FILE_LOADED: {
-      self.fileLoaded = YES;
-      [self emitComputedState];
-      break;
-    }
-    case MPV_EVENT_PLAYBACK_RESTART: {
-      [self emitComputedState];
-      break;
-    }
-    case MPV_EVENT_END_FILE: {
-      mpv_event_end_file *ef = (mpv_event_end_file *)event->data;
-      self.fileLoaded = NO;
-      self.seekingFlag = NO;
-      self.hasAudioPts = NO;
-      if (ef->reason == MPV_END_FILE_REASON_EOF) {
-        self.lastEmittedState = nil;
-        self.currentState = @"stopped";
-        [self sendMpvEvent:@{@"type": @"ended", @"state": @"stopped",
-          @"position": @(self.lastKnownPosition), @"duration": @(self.lastKnownDuration), @"success": @YES}];
-      } else if (ef->reason == MPV_END_FILE_REASON_ERROR) {
-        NSString *message = ef->error ? [NSString stringWithUTF8String:mpv_error_string(ef->error)] : @"mpv playback error";
-        self.lastEmittedState = nil;
-        self.currentState = @"paused";
-        [self sendMpvEvent:@{@"type": @"error", @"message": message, @"state": @"paused",
-          @"position": @(self.lastKnownPosition), @"duration": @(self.lastKnownDuration)}];
-      } else {
-        self.lastEmittedState = nil;
-        self.currentState = @"stopped";
-        [self sendMpvEvent:@{@"type": @"state", @"state": @"stopped",
-          @"position": @(self.lastKnownPosition), @"duration": @(self.lastKnownDuration)}];
-      }
-      break;
-    }
-    case MPV_EVENT_PROPERTY_CHANGE: {
-      mpv_event_property *prop = (mpv_event_property *)event->data;
-      if (prop->name == NULL) break;
-      if (strcmp(prop->name, "audio-pts") == 0 && prop->format == MPV_FORMAT_DOUBLE) {
-        double value = *(double *)prop->data;
-        // 歌词时钟要跟实际出声走：audio-pts 是正在输出的音频采样时间戳，
-        // seek 完成、缓冲续上之前它停在原地，歌词就不会提前跳到目标行。
-        if (value >= 0) {
-          self.hasAudioPts = YES;
-          self.lastKnownPosition = value;
-        }
-      } else if (strcmp(prop->name, "seeking") == 0 && prop->format == MPV_FORMAT_FLAG) {
-        self.seekingFlag = *(int *)prop->data ? YES : NO;
-      } else if (strcmp(prop->name, "time-pos") == 0 && prop->format == MPV_FORMAT_DOUBLE) {
-        double value = *(double *)prop->data;
-        // 只有还没拿到 audio-pts 且不在 seek 时才用 time-pos：seek 后 time-pos
-        // 马上跳到目标点，用它歌词会提前，人声还在路上。
-        if (value >= 0 && !self.hasAudioPts && !self.seekingFlag) self.lastKnownPosition = value;
-      } else if (strcmp(prop->name, "duration") == 0 && prop->format == MPV_FORMAT_DOUBLE) {
-        double value = *(double *)prop->data;
-        if (value > 0) self.lastKnownDuration = value;
-      } else if (strcmp(prop->name, "pause") == 0 && prop->format == MPV_FORMAT_FLAG) {
-        self.pausedFlag = *(int *)prop->data ? YES : NO;
-        [self emitComputedState];
-      } else if (strcmp(prop->name, "paused-for-cache") == 0 && prop->format == MPV_FORMAT_FLAG) {
-        self.cacheBuffering = *(int *)prop->data ? YES : NO;
-        [self emitComputedState];
-      }
-      break;
-    }
-    default:
-      break;
-  }
-}
-
-// 均衡器 → mpv af 滤镜：用 FFmpeg 的 lavfi equalizer（mpv 自身没有 equalizer 滤镜），
-// 10 段与 App 内置均衡器频点一一对应（31/62/125/250/500/1k/2k/4k/8k/16k Hz），增益夹到 ±12 dB。
-// 未开启或增益全为 0 时返回 nil（不设 af，mpv 原样输出）。
-- (NSString *)mpvEqualizerFilterString {
-  NSDictionary *config = LXCurrentSoundEffectConfig();
-  NSDictionary *eqConfig = [config[@"equalizer"] isKindOfClass:[NSDictionary class]] ? config[@"equalizer"] : nil;
-  if (eqConfig == nil) return nil;
-  if (![eqConfig[@"enabled"] boolValue]) return nil;
-  NSArray<NSNumber *> *gains = [eqConfig[@"gains"] isKindOfClass:[NSArray class]] ? eqConfig[@"gains"] : nil;
-  NSArray<NSNumber *> *frequencies = LXSoundEffectEqualizerFrequencies();
-  if (gains == nil || gains.count != frequencies.count) return nil;
-  NSMutableArray<NSString *> *parts = [NSMutableArray array];
-  BOOL allZero = YES;
-  for (NSUInteger i = 0; i < frequencies.count; i++) {
-    double gain = [[gains objectAtIndex:i] doubleValue];
-    if (gain > 12.0) gain = 12.0;
-    if (gain < -12.0) gain = -12.0;
-    if (gain != 0.0) allZero = NO;
-    [parts addObject:[NSString stringWithFormat:@"lavfi-equalizer=f=%@:t=o:w=1:g=%g", frequencies[i], gain]];
-  }
-  if (allZero) return nil;
-  return [parts componentsJoinedByString:@","];
-}
-
-// 把当前均衡器设置写进已初始化的 mpv 实例（af 属性可热改，播放不中断）。
-// 只在 mpvQueue 上调用；mpv 为空或设置失败只记日志，绝不影响播放。
-- (void)applyMpvEqualizerLocked {
-  if (self.mpv == NULL) return;
-  NSString *filter = [self mpvEqualizerFilterString];
-  const char *value = filter.length > 0 ? [filter UTF8String] : "";
-  int error = mpv_set_property_string(self.mpv, "af", value);
-  if (error < 0) NSLog(@"[MpvPlayer] apply equalizer failed: %s", mpv_error_string(error));
-}
-
-// 均衡器设置变化通知：在 mpvQueue 上重设 af，正在播的歌立即生效。
-- (void)handleSoundEffectConfigChanged:(NSNotification *)notification {
-  dispatch_async(self.mpvQueue, ^{
-    [self applyMpvEqualizerLocked];
-  });
-}
-
-RCT_REMAP_METHOD(openStream, openStream:(NSString *)urlString headers:(NSDictionary *)headers volume:(nonnull NSNumber *)volume rate:(nonnull NSNumber *)rate autoplay:(nonnull NSNumber *)autoplay resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
-  dispatch_async(self.mpvQueue, ^{
-    [self destroyMpvLocked];
-    self.lastKnownPosition = 0;
-    self.lastKnownDuration = 0;
-    self.lastEmittedState = nil;
-    self.currentState = @"loading";
-
-    mpv_handle *mpv = mpv_create();
-    if (mpv == NULL) {
-      self.currentState = @"idle";
-      reject(@"mpv_create_failed", @"Failed to create mpv handle", nil);
-      return;
-    }
-    mpv_set_option_string(mpv, "vo", "null");
-    mpv_set_option_string(mpv, "audio-display", "no");
-    mpv_set_option_string(mpv, "hr-seek", "yes");
-    // 死链 60 秒才报错会让播放器一直转圈：15 秒没动静就直接失败，让上层拿新链接重试。
-    mpv_set_option_string(mpv, "network-timeout", "15");
-    // 不等缓冲填满再起播：链接到手、有一点数据就出声；文件走平台 CDN 下载远快于播放，
-    // 缓冲不会跑空。起播更快，代价是极慢网络下可能轻微卡顿而非干净暂停。
-    mpv_set_option_string(mpv, "cache-pause", "no");
-    // 多预读几秒：短距离拖动/点歌词跳转落在已缓冲的窗口里，不用重新拉网络，响应更快。
-    mpv_set_option_string(mpv, "demuxer-readahead-secs", "5");
-    // 均衡器：把当前均衡器设置接成 mpv 的 af 滤镜（见下面的 mpvEqualizerFilterString）。
-    NSString *eqFilter = [self mpvEqualizerFilterString];
-    if (eqFilter.length > 0) mpv_set_option_string(mpv, "af", [eqFilter UTF8String]);
-    if (![autoplay boolValue]) {
-      mpv_set_option_string(mpv, "pause", "yes");
-      self.pausedFlag = YES;
-    }
-    NSMutableArray<NSString *> *headerFields = [NSMutableArray array];
-    for (NSString *key in headers) {
-      id value = headers[key];
-      if ([value isKindOfClass:[NSString class]]) {
-        [headerFields addObject:[NSString stringWithFormat:@"%@: %@", key, value]];
-      }
-    }
-    if (headerFields.count > 0) {
-      mpv_set_option_string(mpv, "http-header-fields", [[headerFields componentsJoinedByString:@","] UTF8String]);
-    }
-    double volumeValue = [volume doubleValue] * 100.0;
-    mpv_set_option(mpv, "volume", MPV_FORMAT_DOUBLE, &volumeValue);
-    double rateValue = [rate doubleValue];
-    mpv_set_option(mpv, "speed", MPV_FORMAT_DOUBLE, &rateValue);
-    self.currentVolume = [volume floatValue];
-    self.currentRate = [rate floatValue];
-
-    mpv_observe_property(mpv, 0, "audio-pts", MPV_FORMAT_DOUBLE);
-    mpv_observe_property(mpv, 0, "seeking", MPV_FORMAT_FLAG);
-    mpv_observe_property(mpv, 0, "time-pos", MPV_FORMAT_DOUBLE);
-    mpv_observe_property(mpv, 0, "duration", MPV_FORMAT_DOUBLE);
-    mpv_observe_property(mpv, 0, "pause", MPV_FORMAT_FLAG);
-    mpv_observe_property(mpv, 0, "paused-for-cache", MPV_FORMAT_FLAG);
-
-    int initError = mpv_initialize(mpv);
-    if (initError < 0) {
-      mpv_terminate_destroy(mpv);
-      self.currentState = @"idle";
-      reject(@"mpv_init_failed", [NSString stringWithUTF8String:mpv_error_string(initError)], nil);
-      return;
-    }
-    self.mpv = mpv;
-    self.currentURL = urlString;
-    MpvPlayerModule *strongSelf = self;
-    dispatch_async(self.mpvEventQueue, ^{
-      [strongSelf runMpvEventLoop:mpv];
-    });
-    const char *loadArgs[] = {"loadfile", [urlString UTF8String], "replace", NULL};
-    int loadError = mpv_command(mpv, loadArgs);
-    if (loadError < 0) {
-      [self destroyMpvLocked];
-      self.currentState = @"idle";
-      reject(@"mpv_load_failed", [NSString stringWithUTF8String:mpv_error_string(loadError)], nil);
-      return;
-    }
-    resolve(nil);
-  });
-}
-
-RCT_REMAP_METHOD(pause, pauseWithResolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
-  dispatch_async(self.mpvQueue, ^{
-    if (self.mpv != NULL) mpv_set_property_string(self.mpv, "pause", "yes");
-    self.pausedFlag = YES;
-    resolve(nil);
-  });
-}
-
-RCT_REMAP_METHOD(resume, resumeWithResolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
-  dispatch_async(self.mpvQueue, ^{
-    if (self.mpv != NULL) mpv_set_property_string(self.mpv, "pause", "no");
-    self.pausedFlag = NO;
-    resolve(nil);
-  });
-}
-
-RCT_REMAP_METHOD(stop, stopWithResolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
-  dispatch_async(self.mpvQueue, ^{
-    if (self.mpv != NULL) {
-      const char *args[] = {"stop", NULL};
-      mpv_command(self.mpv, args);
-    }
-    resolve(nil);
-  });
-}
-
-RCT_REMAP_METHOD(reset, resetWithResolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
-  dispatch_async(self.mpvQueue, ^{
-    [self destroyMpvLocked];
-    self.lastEmittedState = nil;
-    self.currentState = @"idle";
-    resolve(nil);
-  });
-}
-
-RCT_REMAP_METHOD(seekTo, seekTo:(nonnull NSNumber *)position resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
-  dispatch_async(self.mpvQueue, ^{
-    if (self.mpv == NULL) {
-      resolve(position);
-      return;
-    }
-    NSString *positionString = [NSString stringWithFormat:@"%.3f", [position doubleValue]];
-    const char *args[] = {"seek", [positionString UTF8String], "absolute+exact", NULL};
-    int error = mpv_command(self.mpv, args);
-    if (error < 0) {
-      reject(@"mpv_seek_failed", [NSString stringWithUTF8String:mpv_error_string(error)], nil);
-      return;
-    }
-    resolve(position);
-  });
-}
-
-RCT_REMAP_METHOD(setVolume, setVolume:(nonnull NSNumber *)volume resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
-  dispatch_async(self.mpvQueue, ^{
-    self.currentVolume = [volume floatValue];
-    if (self.mpv != NULL) {
-      double volumeValue = [volume doubleValue] * 100.0;
-      mpv_set_property(self.mpv, "volume", MPV_FORMAT_DOUBLE, &volumeValue);
-    }
-    resolve(nil);
-  });
-}
-
-RCT_REMAP_METHOD(setRate, setRate:(nonnull NSNumber *)rate resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
-  dispatch_async(self.mpvQueue, ^{
-    self.currentRate = [rate floatValue];
-    if (self.mpv != NULL) {
-      double rateValue = [rate doubleValue];
-      mpv_set_property(self.mpv, "speed", MPV_FORMAT_DOUBLE, &rateValue);
-    }
-    resolve(nil);
-  });
-}
-
-RCT_REMAP_METHOD(getPosition, getPositionWithResolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
-  dispatch_async(self.mpvQueue, ^{
-    double position = self.lastKnownPosition;
-    if (self.mpv != NULL) {
-      double value = 0;
-      // 优先读 audio-pts：它是实际正在出声的位置，歌词跟它走才和人声对得上；
-      // 拿不到（还没出声）时再退回 time-pos。
-      if (mpv_get_property(self.mpv, "audio-pts", MPV_FORMAT_DOUBLE, &value) >= 0 && value >= 0) {
-        position = value;
-        self.hasAudioPts = YES;
-        self.lastKnownPosition = value;
-      } else if (mpv_get_property(self.mpv, "time-pos", MPV_FORMAT_DOUBLE, &value) >= 0 && value >= 0) {
-        if (!self.hasAudioPts && !self.seekingFlag) {
-          position = value;
-          self.lastKnownPosition = value;
-        }
-      }
-    }
-    resolve(@(position));
-  });
-}
-
-RCT_REMAP_METHOD(getBufferedPosition, getBufferedPositionWithResolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
-  dispatch_async(self.mpvQueue, ^{
-    double buffered = self.lastKnownPosition;
-    if (self.mpv != NULL) {
-      double value = 0;
-      if (mpv_get_property(self.mpv, "demuxer-cache-time", MPV_FORMAT_DOUBLE, &value) >= 0 && value > 0) {
-        buffered = value;
-      } else if (self.lastKnownDuration > 0) {
-        buffered = self.lastKnownDuration;
-      }
-    }
-    resolve(@(buffered));
-  });
-}
-
-RCT_REMAP_METHOD(getDuration, getDurationWithResolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
-  dispatch_async(self.mpvQueue, ^{
-    double duration = self.lastKnownDuration;
-    if (self.mpv != NULL) {
-      double value = 0;
-      if (mpv_get_property(self.mpv, "duration", MPV_FORMAT_DOUBLE, &value) >= 0 && value > 0) {
-        duration = value;
-        self.lastKnownDuration = value;
-      }
-    }
-    resolve(@(duration));
-  });
-}
-
-RCT_REMAP_METHOD(getState, getStateWithResolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject) {
-  dispatch_async(self.mpvQueue, ^{
-    resolve(self.currentState ?: @"idle");
-  });
-}
-
-@end
-#endif // LX_HAS_LIBMPV

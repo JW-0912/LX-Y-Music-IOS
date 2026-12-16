@@ -2,8 +2,6 @@ import TrackPlayer, { State } from 'react-native-track-player'
 import { Platform } from 'react-native'
 import { updateOptions, setVolume, setPlaybackRate, migratePlayerCache, destroy as destroyPlayer, getPosition } from './utils'
 import { getCurrentTrack, restoreTrack, updateMetaData } from './playList'
-import { isNativeFlacActive, restoreNativeFlacPlayback, snapshotNativeFlacPlayback } from './nativeFlac'
-import { isMpvActive, restoreMpvPlayback, snapshotMpvPlayback } from './mpvPlayer'
 import { isAetherActive, restoreAetherPlayback, snapshotAetherPlayback } from './aetherPlayer'
 import { soundEffectController } from './soundEffect'
 import settingState from '@/store/setting/state'
@@ -92,50 +90,12 @@ const reloadConfig = async() => {
     if (Platform.OS == 'ios' && isAetherActive()) {
       const snapshot = await snapshotAetherPlayback()
       global.lx.playerStatus.ignoreTrackPlayerLifecycle = true
-      try {
-        await destroyPlayer()
-        await initial(getPlayerConfig())
-        if (snapshot) {
-          await restoreAetherPlayback(snapshot)
-        }
-        if (playerState.musicInfo.id) {
-          const isPlay = snapshot ? !['idle', 'paused', 'stopped'].includes(snapshot.state) : playerState.isPlay
-          void updateMetaData(playerState.musicInfo, isPlay, playerState.lastLyric, true)
-        }
-      } finally {
-        global.lx.playerStatus.ignoreTrackPlayerLifecycle = false
-      }
-      return
-    }
-
-    if (Platform.OS == 'ios' && isMpvActive()) {
-      const snapshot = await snapshotMpvPlayback()
-      global.lx.playerStatus.ignoreTrackPlayerLifecycle = true
-      try {
-        await destroyPlayer()
-        await initial(getPlayerConfig())
-        if (snapshot) {
-          await restoreMpvPlayback(snapshot)
-        }
-        if (playerState.musicInfo.id) {
-          const isPlay = snapshot ? !['idle', 'paused', 'stopped'].includes(snapshot.state) : playerState.isPlay
-          void updateMetaData(playerState.musicInfo, isPlay, playerState.lastLyric, true)
-        }
-      } finally {
-        global.lx.playerStatus.ignoreTrackPlayerLifecycle = false
-      }
-      return
-    }
-
-    if (Platform.OS == 'ios' && isNativeFlacActive()) {
-      const snapshot = await snapshotNativeFlacPlayback()
-      global.lx.playerStatus.ignoreTrackPlayerLifecycle = true
       global.lx.playerStatus.ignoreTrackPlayerLifecycleAtMs = Date.now()
       try {
         await destroyPlayer()
         await initial(getPlayerConfig())
         if (snapshot) {
-          await restoreNativeFlacPlayback(snapshot)
+          await restoreAetherPlayback(snapshot)
         }
         if (playerState.musicInfo.id) {
           const isPlay = snapshot ? !['idle', 'paused', 'stopped'].includes(snapshot.state) : playerState.isPlay

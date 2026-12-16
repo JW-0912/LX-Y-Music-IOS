@@ -5,8 +5,8 @@
  * （2026-10-06 全仓评审 P1；同批还有 RT 缓冲销毁时序 P2）。
  *
  * 背景：歌词时钟以 8.3Hz（0.12s）跑在专用后台串行队列（com.lxmusic.nowplaying.lyric），
- * 持锁读写 LXNowPlayingInfoCache；主线程的播放态发布 / RNTP 生命周期事件 / 收敛看门狗
- * 打点 / 封面写入 / 音频中断与回前台观察者如果绕过锁直接读写同一份 NSMutableDictionary，
+ * 持锁读写 LXNowPlayingInfoCache；主线程的播放态发布 / RNTP 生命周期事件 /
+ * 封面写入 / 音频中断与回前台观察者如果绕过锁直接读写同一份 NSMutableDictionary，
  * 就是未定义行为（并发读写 → 偶发崩溃），且症状随机、无法从真机日志归因。
  *
  * 检查方式（第一层为通用扫描，不是逐点正则，防止未来新增调用点漏网）：
@@ -14,12 +14,11 @@
  *      @synchronized (LXLyricLock()) 区域内（文件级 static 初始化行除外，按行首 static 跳过）；
  *   ② 自持锁辅助函数必须真的自持锁：LXCurrentNowPlayingRate / LXRefreshNowPlayingLyricAnchor /
  *      LXResolveNowPlayingPublishStateLocked / LXNowPlayingMutableInfo / LXSetNowPlayingArtwork；
- *   ③ 收敛看门狗打点：info 数量与速率必须持锁读（不得再出现 (unsigned long)LXNowPlayingInfoCache.count）；
- *   ④ RNTP 生命周期事件：速率写入持锁 + 早退的 info 判定持锁（旧无锁形态不得回归）；
- *   ⑤ setState 打点计数与标题判定持锁；existingTitle 早退恰好 1 处（死代码不得回归）；
- *   ⑥ RT 销毁时序：[AVAudioEngine stop] 不保证已进入的渲染回调已退出 —— renderBlock 必须走
+ *   ③ RNTP 生命周期事件：速率写入持锁 + 早退的 info 判定持锁（旧无锁形态不得回归）；
+ *   ④ setState 打点计数与标题判定持锁；existingTitle 早退恰好 1 处（死代码不得回归）；
+ *   ⑤ RT 销毁时序：[AVAudioEngine stop] 不保证已进入的渲染回调已退出 —— renderBlock 必须走
  *      带 _renderInFlight 计数的包装，cleanupAudioGraphLocked 必须等计数归零再 _pcmBuffer.reset()；
- *   ⑦ 无调用方的 restartDecoderLoopForSeek 死代码不得回归（内部 dispatch_sync 自身队列 = 死锁陷阱）。
+ *   ⑥ 无调用方的 restartDecoderLoopForSeek 死代码不得回归（内部 dispatch_sync 自身队列 = 死锁陷阱）。
  *
  * 运行：node scripts/sim-nowplaying-lock-discipline.js
  * 退出码：全部通过 0，否则 1。
@@ -112,21 +111,7 @@ const structuralReasons = (src) => {
     reasons.push('封面写入（LXApplyNowPlayingArtwork）没有持锁写缓存')
   }
 
-  // ③ 收敛看门狗打点持锁
-  const converge = windowBetween(src, 'static void LXReconcileNowPlayingCardNow(void) {', 'static void LXApplyNowPlayingInfo(void) {', 6000)
-  if (!converge) {
-    reasons.push('找不到 LXReconcileNowPlayingCardNow')
-  } else {
-    if (/\(unsigned long\)LXNowPlayingInfoCache\.count/.test(converge)) {
-      reasons.push('收敛打点又直接无锁读 LXNowPlayingInfoCache.count')
-    }
-    const lockedLogReads = (converge.match(/@synchronized \(LXLyricLock\(\)\) \{ lxLogInfoCount = LXNowPlayingInfoCache\.count; \}/g) || []).length
-    if (lockedLogReads < 2) {
-      reasons.push(`收敛打点应有 2 处持锁读（jsSilent / 心跳），实际 ${lockedLogReads} 处`)
-    }
-  }
-
-  // ④ RNTP 生命周期事件
+  // ③ RNTP 生命周期事件
   const lifecycle = windowBetween(src,
     'static void LXHandleTrackPlayerLifecycleNotification(NSNotification *notification) {',
     'static void LXHandleNowPlayingInterruptionBegan', 6000)
@@ -144,7 +129,7 @@ const structuralReasons = (src) => {
     }
   }
 
-  // ⑤ 播放态发布：log 计数 / 标题判定持锁；死行不得回归
+  // ④ 播放态发布：log 计数 / 标题判定持锁；死行不得回归
   const stateSetter = windowBetween(src,
     'static void LXSetNowPlayingPlaybackState(MPNowPlayingPlaybackState state, NSDictionary *options) {',
     'static void LXClearNowPlayingInfo(void) {', 6000)
@@ -163,7 +148,7 @@ const structuralReasons = (src) => {
     }
   }
 
-  // ⑥ 中断置暂停 / 回前台观察者
+  // ⑤ 中断置暂停 / 回前台观察者
   const interruption = windowBetween(src,
     'static void LXHandleNowPlayingInterruptionBegan(void) {',
     'static void LXRegisterTrackPlayerLifecycleObserver', 900)
@@ -177,7 +162,7 @@ const structuralReasons = (src) => {
     reasons.push('回前台观察者的 info 数量没有持锁读')
   }
 
-  // ⑦ RT 销毁时序
+  // ⑥ RT 销毁时序
   if (!/std::atomic<int> _renderInFlight;/.test(src)) {
     reasons.push('缺少 _renderInFlight 在途计数（RT 回调与缓冲销毁之间没有同步手段）')
   }
@@ -204,7 +189,7 @@ const structuralReasons = (src) => {
     reasons.push('缺少「超时则保留缓冲」的保护（超时后销毁 = UAF）')
   }
 
-  // ⑧ 死代码不得回归
+  // ⑦ 死代码不得回归
   if (/restartDecoderLoopForSeek/.test(src)) {
     reasons.push('restartDecoderLoopForSeek 死代码又回来了（无调用方，且内部 dispatch_sync 自身队列 = 死锁陷阱）')
   }
@@ -225,10 +210,6 @@ const tamperCases = [
     '    // 持锁写：歌词时钟线程同时读写同一份缓存（NSMutableDictionary 非线程安全）\n    @synchronized (LXLyricLock()) {\n      NSMutableDictionary *info = LXNowPlayingMutableInfo();\n      info[MPMediaItemPropertyArtwork] = artwork;\n      LXNowPlayingArtworkIsPlaceholder = NO;\n    }',
     '    NSMutableDictionary *info = LXNowPlayingMutableInfo();\n    info[MPMediaItemPropertyArtwork] = artwork;',
   ), '无锁访问'],
-  ['收敛打点退回无锁读 count', (s) => s.replace(
-    '      unsigned long lxLogInfoCount = 0;\n      @synchronized (LXLyricLock()) { lxLogInfoCount = LXNowPlayingInfoCache.count; }\n      NSLog(@"###LXNowPlaying### converge engine=1 internal=%ld rate=%.2f info=%lu silentMs=%.0f",\n            (long)LXNowPlayingState, LXCurrentNowPlayingRate().doubleValue,\n            lxLogInfoCount, LXNowPlayingLastPublishAtMs > 0 ? sincePublishMs : -1.0);',
-    '      NSLog(@"###LXNowPlaying### converge engine=1 internal=%ld rate=%.2f info=%lu silentMs=%.0f",\n            (long)LXNowPlayingState, LXCurrentNowPlayingRate().doubleValue,\n            (unsigned long)LXNowPlayingInfoCache.count, LXNowPlayingLastPublishAtMs > 0 ? sincePublishMs : -1.0);',
-  ), '收敛打点'],
   ['渲染回调换回直连（绕过在途计数）', (s) => s.replace(
     'renderSourceFramesGuarded:outputData',
     'renderSourceFramesToBufferList:outputData',
@@ -253,7 +234,7 @@ const tamperCases = [
 const realReasons = structuralReasons(native)
 console.log('结构不变量（含全文件锁范围扫描）')
 if (realReasons.length === 0) {
-  console.log('PASS  缓存访问持锁 + 自持锁助手 + RT 销毁时序 + 死代码清除（8 组）')
+  console.log('PASS  缓存访问持锁 + 自持锁助手 + RT 销毁时序 + 死代码清除（7 组）')
 } else {
   for (const r of realReasons) console.log('FAIL  ' + r)
 }
@@ -284,5 +265,5 @@ if (realReasons.length || tamperFailed) {
   console.error('\nFAIL  卡片缓存锁纪律 / RT 销毁时序契约未通过')
   process.exit(1)
 }
-console.log(`\nPASS  卡片缓存持锁访问 + RT 回调在途计数 + 死代码清除（结构不变量 8 组 + 反例 ${tamperCases.length} 例）`)
+console.log(`\nPASS  卡片缓存持锁访问 + RT 回调在途计数 + 死代码清除（结构不变量 7 组 + 反例 ${tamperCases.length} 例）`)
 process.exit(0)

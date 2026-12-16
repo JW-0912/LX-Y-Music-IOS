@@ -37,7 +37,6 @@ const FILES = {
   coreLyric: 'src/core/lyric.ts',
   pluginLyric: 'src/plugins/lyric.ts',
   seek: 'src/plugins/player/seek.ts',
-  nativeFlac: 'src/plugins/player/nativeFlac.ts',
 }
 
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n')
@@ -86,12 +85,9 @@ const invariants = (files) => {
     reasons.push('plugins/lyric.ts setLyric 未在引擎位置 <= 1 且有记忆进度时回退记忆进度')
   }
 
-  // ④ seek.ts 与 nativeFlac.ts：从 0s 起播 seek 时不得把 currentPosition == 0 当成已收敛
+  // ④ seek.ts：从 0s 起播 seek 时不得把 currentPosition == 0 当成已收敛
   if (!/if \(currentPosition > 0 \|\| targetTime <= tolerance\)/.test(files.seek)) {
     reasons.push('seek.ts 在 currentPosition 为 0 时仍会回退成 targetTime 并误判已收敛')
-  }
-  if (!/if \(currentPosition > 0 \|\| targetTime <= tolerance\)/.test(files.nativeFlac)) {
-    reasons.push('nativeFlac.ts 在 currentPosition 为 0 时仍会回退成 targetTime 并误判已收敛')
   }
 
   return reasons

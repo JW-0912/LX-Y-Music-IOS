@@ -1,19 +1,15 @@
 import TrackPlayer, { State } from 'react-native-track-player'
 import { Platform } from 'react-native'
-import { isNativeFlacActive, getNativeFlacState } from '../nativeFlac'
 import { getAetherPlaybackState, isAetherActive } from '../aetherPlayer'
-import { getMpvPlaybackState, isMpvActive } from '../mpvPlayer'
 import { UnifiedPlayerEventBus } from './EventBus'
 import { createTrackPlayerDriver } from './drivers/trackPlayerDriver'
-import { createNativeFlacDriver } from './drivers/nativeFlacDriver'
 import { createAetherDriver } from './drivers/aetherDriver'
-import { createMpvDriver } from './drivers/mpvDriver'
 import type { UnifiedPlaybackState, UnifiedPlayerEvent } from './types'
 
 const bus = new UnifiedPlayerEventBus()
 
 // 「忽略 TrackPlayer 生命周期」标记的时间上界（ms）。
-// 该标记在 nativeFlac 接管（resourceLoader）与 reloadConfig 里置位，且都依赖 await 之后的
+// 该标记在 reloadConfig 里置位，且都依赖 await 之后的
 // finally 复位：任一步挂起（openStream 不返回、快照失败等）就会永久残留 —— 届时
 // TrackPlayer 的 state / trackChanged 事件被全部忽略：不发布 nowPlaying（卡片冻结在旧态、
 // 按钮方向反、进度条停走）、自动下一首等联动停摆，而音频照播（引擎层不受影响）。
@@ -23,7 +19,6 @@ let loggedStaleIgnoreLifecycleAt = 0
 
 const shouldIgnoreTrackPlayerLifecycle = () => {
   if (Platform.OS != 'ios') return false
-  if (isNativeFlacActive()) return true
   if (!global.lx.playerStatus.ignoreTrackPlayerLifecycle) return false
   const since = global.lx.playerStatus.ignoreTrackPlayerLifecycleAtMs
   if (since > 0 && Date.now() - since > IGNORE_TP_LIFECYCLE_MAX_MS) {
@@ -37,18 +32,14 @@ const shouldIgnoreTrackPlayerLifecycle = () => {
 }
 
 const trackPlayerDriver = createTrackPlayerDriver(bus, shouldIgnoreTrackPlayerLifecycle)
-const nativeFlacDriver = createNativeFlacDriver(bus)
 const aetherDriver = createAetherDriver(bus)
-const mpvDriver = createMpvDriver(bus)
 
 let isInitialized = false
 
 export const initUnifiedPlayerEngine = () => {
   if (isInitialized) return
   trackPlayerDriver.init()
-  nativeFlacDriver.init()
   aetherDriver.init()
-  mpvDriver.init()
   isInitialized = true
 }
 
@@ -59,12 +50,8 @@ export const onUnifiedPlayerEvent = (listener: (event: UnifiedPlayerEvent) => vo
 
 export const getUnifiedPlaybackState = async(): Promise<UnifiedPlaybackState> => {
   initUnifiedPlayerEngine()
-  if (Platform.OS == 'ios' && (isAetherActive() || isMpvActive() || isNativeFlacActive())) {
-    const state = isAetherActive()
-      ? await getAetherPlaybackState().catch(() => 'idle' as const)
-      : isMpvActive()
-        ? await getMpvPlaybackState().catch(() => 'idle' as const)
-        : await getNativeFlacState().catch(() => 'idle' as const)
+  if (Platform.OS == 'ios' && isAetherActive()) {
+    const state = await getAetherPlaybackState().catch(() => 'idle' as const)
     switch (state) {
       case 'loading':
         return 'loading'

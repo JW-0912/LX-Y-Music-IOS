@@ -50,7 +50,7 @@ export default memo(() => {
         // AE 内核播放时卡片由 AetherPlayerModule 的会话提供：上面两行是 AppDelegate 的缓存，
         // 与屏幕上的卡片无关。这一行才是「卡片为什么变空」的直接证据。
         `AE: active=${d.aetherSessionActive ? 'Y' : 'N'} engine=${d.aether?.engineCreated ? d.aether.engineState ?? '?' : 'none'} owns=${d.aether?.ownsNowPlaying ? 'Y' : 'N'} title=${d.aether?.titleStaged ? 'Y' : 'N'} artwork=${d.aether?.artworkStaged ? 'Y' : 'N'}${d.aether?.artworkLoading ? '(loading)' : ''}`,
-        `${t('setting_play_card_self_check_publish')}: ${describeAge(d.sincePublishMs)} / session=${d.sessionActive ? 'Y' : 'N'} / recvEvents=${d.receivingRemoteEvents ? 'Y' : 'N'}`,
+        `${t('setting_play_card_self_check_publish')}: session=${d.sessionActive ? 'Y' : 'N'} / recvEvents=${d.receivingRemoteEvents ? 'Y' : 'N'}`,
         `${t('setting_play_card_self_check_recv')}: ${d.recvCount} (${describeAge(d.sinceRecvMs)}) / reassert=${d.reassertCount}`,
         // 原因/动作、上下首与 skip 的当前开关——截图即可定量卡在哪一格。
         '',

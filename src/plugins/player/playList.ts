@@ -1,13 +1,7 @@
 import BackgroundTimer from 'react-native-background-timer'
 import { Platform } from 'react-native'
 import settingState from '@/store/setting/state'
-import {
-  getNativeFlacDuration,
-  getNativeFlacPosition,
-  isNativeFlacActive,
-} from './nativeFlac'
 import { getPositionStamped, elapsedSnapshotFields } from './utils'
-import { getMpvPlaybackPosition, isMpvActive } from './mpvPlayer'
 import { getAetherPlaybackPosition, isAetherActive } from './aetherPlayer'
 import playerState from '@/store/player/state'
 import { getTimelineDuration } from '@/core/player/timeline'
@@ -32,7 +26,7 @@ const resolveMetadataDuration = (duration: number) => {
 }
 
 // 逐行歌词 force 更新的时长缓存：同一首歌内时长不变，首次解析后直接复用，
-// 省去每行歌词一次的时长桥接往返（getTrackDuration / getNativeFlacDuration）。
+// 省去每行歌词一次的时长桥接往返（getTrackDuration）。
 // 类型与 musicInfo.id 一致（`string | null`）——部分音源的 id 本身就是 null；
 // 比较处用松散 `!=`，null 与 undefined 视为同一「未缓存」语义，故无需额外区分。
 let cachedDurationMusicId: string | null | undefined
@@ -42,7 +36,7 @@ export const updateMetaData = async(musicInfo: LX.Player.MusicInfo, isPlay: bool
   state.isPlaying = isPlay
   if (force) {
     if (!(state.prevDuration > 0) || cachedDurationMusicId != musicInfo.id) {
-      const duration = resolveMetadataDuration(isNativeFlacActive() ? await getNativeFlacDuration() : await getTrackDuration())
+      const duration = resolveMetadataDuration(await getTrackDuration())
       state.prevDuration = duration
       cachedDurationMusicId = musicInfo.id
     }
@@ -50,7 +44,7 @@ export const updateMetaData = async(musicInfo: LX.Player.MusicInfo, isPlay: bool
     return
   }
   if (!force && isPlay == prevIsPlaying) {
-    const duration = resolveMetadataDuration(isNativeFlacActive() ? await getNativeFlacDuration() : await getTrackDuration())
+    const duration = resolveMetadataDuration(await getTrackDuration())
     if (state.prevDuration != duration) {
       state.prevDuration = duration
       cachedDurationMusicId = musicInfo.id
@@ -60,7 +54,7 @@ export const updateMetaData = async(musicInfo: LX.Player.MusicInfo, isPlay: bool
       }
     }
   } else {
-    const [duration, trackInfo] = await Promise.all([isNativeFlacActive() ? getNativeFlacDuration() : getTrackDuration(), getCurrentTrack()])
+    const [duration, trackInfo] = await Promise.all([getTrackDuration(), getCurrentTrack()])
     state.prevDuration = resolveMetadataDuration(duration)
     cachedDurationMusicId = musicInfo.id
     if (trackInfo && musicInfo) {
@@ -127,7 +121,7 @@ const updateMetaInfo = async(mInfo: LX.Player.MusicInfo, lyric?: string, isPlayi
     singer = `${mInfo.name}${mInfo.singer ? ` - ${mInfo.singer}` : ''}`
     album = mInfo.album ?? undefined
   }
-  // 带快照时间信息的位置（nativeFlac 原生时钟戳 / AVPlayer 年龄估计）：
+  // 带快照时间信息的位置（AVPlayer 年龄估计）：
   // elapsedTimeSnapshotAt / elapsedTimeAgeMs 随发布透传，原生歌词时钟在每次
   // 元数据发布重锚时把锚点回放到快照时刻——换行发布的桥接往返不再被钉进锚点
   // （修灵动岛/控制中心歌词恒定滞后）。控制中心歌词由原生时钟（锚点 + 速率外推）
@@ -145,12 +139,8 @@ const updateMetaInfo = async(mInfo: LX.Player.MusicInfo, lyric?: string, isPlayi
     duration: state.prevDuration || 0,
     elapsedTime: isAetherActive()
       ? await getAetherPlaybackPosition().catch(() => 0)
-      : isMpvActive()
-        ? await getMpvPlaybackPosition().catch(() => 0)
-        : isNativeFlacActive()
-          ? await getNativeFlacPosition().catch(() => 0)
-          : stamped?.position ?? 0,
-    ...((isAetherActive() || isMpvActive()) ? {} : stamped ? elapsedSnapshotFields(stamped) : {}),
+      : stamped?.position ?? 0,
+    ...(isAetherActive() ? {} : stamped ? elapsedSnapshotFields(stamped) : {}),
     ...(Platform.OS == 'ios'
       ? { playbackRate: isPlaying ? settingState.setting['player.playbackRate'] : 0 }
       : {}),

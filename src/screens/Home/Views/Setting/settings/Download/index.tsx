@@ -18,7 +18,6 @@ export default memo(() => {
 
   return (
     <Section>
-      {/* <IsEnable /> */}
       <DownloadPath />
       <DownloadQuality />
       <SubTitle title={t('setting_download_options_title')}>
