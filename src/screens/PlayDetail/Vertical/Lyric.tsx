@@ -97,6 +97,9 @@ const LrcLine = memo(
     // AMLL 层次（用户 2026-12-16 亲定加模糊）：非当前行按距当前行距离
     // 逐级变淡 + 文本阴影伪模糊 + 轻微缩小，当前行居中 50% 全亮。
     // 距离变化只影响距当前行 6 行内的行（memo 比较器同口径放行）。
+    // 亮度阶梯只认 activeLine（整行发布行号），不认预滚动目标：滚动可提前
+    // 300ms 出发，但下一行在成为当前行前保持邻行暗色、旧行保持全亮，
+    // 到整行切换时刻才开始 320ms 变亮/放大过渡（参考录屏做法）。
     const dist = Math.abs(activeLine - lineNum)
     // 手动上下滑动浏览时关掉 AMLL 变淡/模糊/缩小：用户滑离当前行后，
     // 屏上每行距当前行都远，全按最淡最糊一档渲染就只剩隐隐约约的影子，
@@ -469,13 +472,13 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
     // 末位参数 false：统一用非激活行高做基准，切行前后同基准，不会突跳。
     let i = lineRef.current.line
     if (i < 0 || i >= lyricLines.length) i = 0
-    // 预滚动：下一行亮起前 120ms 就把滚动目标切到下一行，弹簧提前出发，
-    // 而不是亮起后才开始滑（弹簧到达中心约需 0.5~1s，快段一行只有约 0.9s，
-    // 亮起才出发等于整行都在移动中、还没停稳就被下一行顶走）。高亮本身仍在
-    // 开口时刻切换，不提前。整行/逐字/滚动已统一吃 audioClock（锚点含偏移），
-    // 下一行亮起时刻在 audioClock 基准就是 nextLine.time，阈值直接减 120。
+    // 预滚动（参考录屏做法）：下一行亮起前 300ms 就把滚动目标切到下一行，
+    // 弹簧提前出发、旧行全程保持高亮、新行滚动途中保持邻行暗色，
+    // 到整行切换时刻新行才淡入变亮（亮度阶梯只认 activeLine，见 LrcLine）。
+    // 整行/逐字/滚动已统一吃 audioClock（锚点含偏移），下一行亮起时刻在
+    // audioClock 基准就是 nextLine.time，阈值直接减 300。
     const nextLine = lyricLines[i + 1]
-    if (nextLine && t >= nextLine.time - 350) i += 1
+    if (nextLine && t >= nextLine.time - 250) i += 1
     const continuousOffset = lyricScrollLayoutRef.current.getTargetOffsetPrecise(i, listHeight, lyricLines, 0.5, paddingV, 0, false)
     if (i !== lastContinuousIndexRef.current) {
       lastContinuousIndexRef.current = i
