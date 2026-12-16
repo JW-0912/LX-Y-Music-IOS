@@ -27,6 +27,29 @@ const FONT = {
   small: { current: 17, neighbor: 15, translation: 14 },
 }
 
+// 单行：字号恒定，当前/相邻靠 scale+opacity 平滑过渡，避免切行瞬间
+// 字号 16<->20 硬跳造成的下沉感。key 按行号，行身份不变动画才连续。
+const MiniRow = ({ top, height, isCurrent, dist, text, translation, font, activeColor, inactiveColor, rowStyle, translationStyle }: any) => {
+  const targetOpacity = isCurrent ? 1 : dist === 1 ? 0.75 : 0
+  const targetScale = isCurrent ? 1 : font.neighbor / font.current
+  const animOpacity = useRef(new Animated.Value(targetOpacity)).current
+  const animScale = useRef(new Animated.Value(targetScale)).current
+  useEffect(() => {
+    Animated.parallel([
+      Animated.timing(animOpacity, { toValue: targetOpacity, duration: 300, useNativeDriver: true }),
+      Animated.timing(animScale, { toValue: targetScale, duration: 300, useNativeDriver: true }),
+    ]).start()
+  }, [targetOpacity, targetScale, animOpacity, animScale])
+  return (
+    <Animated.View style={{ position: 'absolute', top, left: 0, right: 0, height, opacity: animOpacity, transform: [{ scale: animScale }] }}>
+      <Text size={font.current} color={isCurrent ? activeColor : inactiveColor} style={rowStyle} numberOfLines={1}>{text}</Text>
+      {isCurrent && translation ? (
+        <Text size={font.translation} color={activeColor} style={translationStyle} numberOfLines={1}>{translation}</Text>
+      ) : null}
+    </Animated.View>
+  )
+}
+
 const MiniLyric = ({ onPress, style }: { onPress?: () => void, style?: any }) => {
   const theme = useTheme()
   const { line: activeLine } = useLrcPlay()
@@ -76,8 +99,8 @@ const MiniLyric = ({ onPress, style }: { onPress?: () => void, style?: any }) =>
     }
     const anim = Animated.spring(translateY, {
       toValue: target,
-      stiffness: 90,
-      damping: 15,
+      stiffness: 110,
+      damping: 21,
       mass: 0.9,
       useNativeDriver: true,
     })
@@ -101,33 +124,21 @@ const MiniLyric = ({ onPress, style }: { onPress?: () => void, style?: any }) =>
   const renderRow = (index: number) => {
     const isCurrent = index === activeLine
     const data = index >= 0 && index < lyricLines.length ? lyricLines[index] : null
-    const dist = Math.abs(index - activeLine)
     return (
-      <View
+      <MiniRow
         key={index}
-        style={{
-          position: 'absolute',
-          top: index * slotHeight,
-          left: 0,
-          right: 0,
-          height: slotHeight,
-          opacity: isCurrent ? 1 : dist === 1 ? 0.75 : 0,
-        }}
-      >
-        <Text
-          size={isCurrent ? font.current : font.neighbor}
-          color={isCurrent ? activeColor : inactiveColor}
-          style={isCurrent ? currentRowStyle : rowStyle}
-          numberOfLines={1}
-        >
-          {data?.text || BLANK}
-        </Text>
-        {isCurrent && translationLine ? (
-          <Text size={font.translation} color={activeColor} style={translationStyle} numberOfLines={1}>
-            {translationLine}
-          </Text>
-        ) : null}
-      </View>
+        top={index * slotHeight}
+        height={slotHeight}
+        isCurrent={isCurrent}
+        dist={Math.abs(index - activeLine)}
+        text={data?.text || BLANK}
+        translation={translationLine}
+        font={font}
+        activeColor={activeColor}
+        inactiveColor={inactiveColor}
+        rowStyle={currentRowStyle}
+        translationStyle={translationStyle}
+      />
     )
   }
 

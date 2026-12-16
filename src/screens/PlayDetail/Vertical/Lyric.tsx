@@ -6,6 +6,7 @@ import {
   type NativeScrollEvent,
   type NativeSyntheticEvent,
   TouchableOpacity,
+  Animated,
   PanResponder,
   PixelRatio,
 } from 'react-native'
@@ -100,14 +101,22 @@ const LrcLine = memo(
     // 手动上下滑动浏览时关掉 AMLL 变淡/模糊/缩小：用户滑离当前行后，
     // 屏上每行距当前行都远，全按最淡最糊一档渲染就只剩隐隐约约的影子，
     // 没法看没法点。浏览期间全行清晰，3 秒后自动回正再恢复层次。
-    const amllOpacity = manualScroll ? 1 : [1, 0.72, 0.55, 0.42, 0.32, 0.24, 0.18][Math.min(dist, 6)]
+    const amllOpacity = manualScroll ? 1 : [1, 0.5, 0.34, 0.23, 0.16, 0.11, 0.08][Math.min(dist, 6)]
     const amllScale = manualScroll ? 1 : [1, 0.96, 0.93, 0.9, 0.88, 0.86, 0.85][Math.min(dist, 6)]
-    const amllBlur = manualScroll ? 0 : [0, 1, 2, 3, 4, 5, 6][Math.min(dist, 6)]
+    const amllBlur = manualScroll ? 0 : [0, 2, 3.5, 5, 6.5, 8, 9.5][Math.min(dist, 6)]
+    const animOpacity = useRef(new Animated.Value(amllOpacity)).current
+    const animScale = useRef(new Animated.Value(amllScale)).current
+    useEffect(() => {
+      Animated.parallel([
+        Animated.timing(animOpacity, { toValue: amllOpacity, duration: 320, useNativeDriver: true }),
+        Animated.timing(animScale, { toValue: amllScale, duration: 320, useNativeDriver: true }),
+      ]).start()
+    }, [amllOpacity, amllScale, animOpacity, animScale])
     const colors = useMemo(() => {
       return isActive
         ? ([theme.isDark ? theme['c-font'] : theme['c-primary-font-active'], theme['c-primary-alpha-200'], 1] as const)
-        : ([theme['c-450'], theme['c-400'], amllOpacity] as const)
-    }, [isActive, theme, amllOpacity])
+        : ([theme['c-450'], theme['c-400'], 1] as const)
+    }, [isActive, theme])
     const blurStyle = amllBlur > 0
       ? {
           textShadowColor: theme['c-450'],
@@ -135,7 +144,7 @@ const LrcLine = memo(
         accessibilityRole="button"
         accessibilityLabel={line.text || undefined}
       >
-        <View style={[styles.line, isSmallWindow && { paddingTop: 6, paddingBottom: 6 }, { transform: [{ scale: amllScale }] }]} onLayout={handleLayout}>
+        <Animated.View style={[styles.line, isSmallWindow && { paddingTop: 6, paddingBottom: 6 }, { opacity: animOpacity, transform: [{ scale: animScale }] }]} onLayout={handleLayout}>
           {words
             ? (
               <KaraokeLyric
@@ -193,7 +202,7 @@ const LrcLine = memo(
               </AnimatedColorText>
             )
           })}
-        </View>
+        </Animated.View>
       </TouchableOpacity>
     )
   },
@@ -466,7 +475,7 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
     // 开口时刻切换，不提前。整行/逐字/滚动已统一吃 audioClock（锚点含偏移），
     // 下一行亮起时刻在 audioClock 基准就是 nextLine.time，阈值直接减 120。
     const nextLine = lyricLines[i + 1]
-    if (nextLine && t >= nextLine.time - 200) i += 1
+    if (nextLine && t >= nextLine.time - 350) i += 1
     const continuousOffset = lyricScrollLayoutRef.current.getTargetOffsetPrecise(i, listHeight, lyricLines, 0.5, paddingV, 0, false)
     if (i !== lastContinuousIndexRef.current) {
       lastContinuousIndexRef.current = i
@@ -476,11 +485,11 @@ export default ({ active = true, pagerHeight = 0 }: { active?: boolean, pagerHei
       if (i > 0 && lyricLines[i] && lyricLines[i - 1]) {
         const interval = Math.min(Math.max(lyricLines[i].time - lyricLines[i - 1].time, 100), 800)
         const ratio = Math.pow(1 - (interval - 100) / 700, 0.2)
-        springKRef.current = 120 + ratio * 60
+        springKRef.current = 200 + ratio * 80
         springCRef.current = Math.sqrt(springKRef.current) * 2.6
       } else {
-        springKRef.current = 140
-        springCRef.current = Math.sqrt(140) * 2.6
+        springKRef.current = 220
+        springCRef.current = Math.sqrt(220) * 2.6
       }
     }
     // 外部回正请求：其目标与本循环每帧现算的居中偏移同源同值，行高重测后现算
