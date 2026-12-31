@@ -121,7 +121,7 @@ export const getOtherSource = async(
     return cachedResult
   }
   if (!_isRefresh) {
-    const cachedInfo = await getOtherSourceFromStore(musicInfo.id)
+    const cachedInfo = await getOtherSourceFromStore(`${musicInfo.id}_v2`)
     if (cachedInfo.length) return cachedInfo
   }
   let key: string
@@ -131,6 +131,8 @@ export const getOtherSource = async(
     source: string
     albumName: string
     interval: string
+    targetName: string
+    targetSinger: string
   }
   if ('progress' in musicInfo) {
     key = `local_${musicInfo.id}`
@@ -140,6 +142,8 @@ export const getOtherSource = async(
       source: musicInfo.metadata.musicInfo.source,
       albumName: musicInfo.metadata.musicInfo.meta.albumName,
       interval: musicInfo.metadata.musicInfo.interval ?? '',
+      targetName: originalName,
+      targetSinger: originalSinger,
     }
   } else {
     key = musicInfo.id?.startsWith(`${musicInfo.source}_`)
@@ -151,6 +155,8 @@ export const getOtherSource = async(
       source: musicInfo.source,
       albumName: musicInfo.meta.albumName,
       interval: musicInfo.interval ?? '',
+      targetName: originalName,
+      targetSinger: originalSinger,
     }
   }
   userApiLog.info(`[在线匹配源] 搜索key: "${key}"`)
@@ -208,7 +214,7 @@ export const getOtherSource = async(
       })
   })
     .then((otherSource) => {
-      if (otherSource.length) void saveOtherSourceFromStore(musicInfo.id, otherSource)
+      if (otherSource.length) void saveOtherSourceFromStore(`${musicInfo.id}_v2`, otherSource)
       return otherSource
     })
     .finally(() => {
@@ -442,7 +448,7 @@ export const getOnlineOtherSourcePicByLocal = async(
   })
 }
 
-export const TRY_QUALITYS_LIST = ['master', 'atmos_plus', 'atmos', 'hires', 'flac24bit', 'flac', '320k'] as const
+export const TRY_QUALITYS_LIST = ['master', 'atmos_plus', 'atmos', 'hires', 'flac24bit', 'flac', '320k', '192k', '128k'] as const
 
 type TryQualityType = typeof TRY_QUALITYS_LIST[number]
 const lastTryQualityMap = new Map<string, LX.Quality>()
@@ -453,10 +459,10 @@ export const setLastTryQuality = (id: string, quality: LX.Quality) => {
 export const getLastTryQuality = (id: string): LX.Quality | null => lastTryQualityMap.get(id) ?? null
 export const getTryQualityList = (highQuality: LX.Quality, musicInfo: LX.Music.MusicInfoOnline): LX.Quality[] => {
   const available = Object.keys(musicInfo.meta._qualitys ?? {}) as LX.Quality[]
-  const tryList: LX.Quality[] = TRY_QUALITYS_LIST.includes(highQuality as TryQualityType)
-    ? TRY_QUALITYS_LIST.slice(TRY_QUALITYS_LIST.indexOf(highQuality as TryQualityType)).filter(q => available.includes(q))
-    : []
-  return tryList
+  if (!TRY_QUALITYS_LIST.includes(highQuality as TryQualityType)) return []
+  const fromHigh = TRY_QUALITYS_LIST.slice(TRY_QUALITYS_LIST.indexOf(highQuality as TryQualityType))
+  // meta._qualitys 只作提示不作闸门：列表为空时仍从起始档逐档往下问脚本
+  return available.length ? fromHigh.filter(q => available.includes(q)) : [...fromHigh]
 }
 export const getNextTryQuality = (highQuality: LX.Quality, musicInfo: LX.Music.MusicInfoOnline, lastQuality: LX.Quality | null): LX.Quality | null => {
   const tryList = getTryQualityList(highQuality, musicInfo)
@@ -473,8 +479,20 @@ export const removeAllMusicUrl = async(musicInfo: LX.Music.MusicInfo | LX.Downlo
   await Promise.all(QUALITY_RANK.map(async(quality) => removeMusicUrl(musicInfo, quality)))
 }
 export const QUALITY_RANK: readonly LX.Quality[] = ['master', 'atmos_plus', 'atmos', 'hires', 'flac24bit', 'flac', '320k', '192k', '128k']
-// 用户口径：最低只取 320k，192k/128k 不取
-const atLeast320k = (qualities: LX.Quality[]): LX.Quality[] => qualities.filter(q => QUALITY_RANK.indexOf(q) <= QUALITY_RANK.indexOf('320k'))
+// 栖弦语义（2026-12-31 用户亲定，推翻旧「最低 320k」）：逐档降到底，
+// 192k/128k 是翻唱/Live 只有低档时的兜底，不设音质下限闸门。
+export const qualityFallbacks = (targetQuality: LX.Quality, musicInfo: LX.Music.MusicInfoOnline): LX.Quality[] => {
+  const available = (Object.keys(musicInfo.meta._qualitys ?? {}) as LX.Quality[])
+    .filter(q => QUALITY_RANK.includes(q))
+    .sort((a, b) => QUALITY_RANK.indexOf(a) - QUALITY_RANK.indexOf(b))
+  const startIndex = available.indexOf(targetQuality)
+  if (startIndex >= 0) return available.slice(startIndex)
+  if (available.length) return available
+  const rankIndex = QUALITY_RANK.indexOf(targetQuality)
+  return rankIndex >= 0 ? QUALITY_RANK.slice(rankIndex) : ['128k']
+}
+const isTransientFetchError = (err: any): boolean =>
+  err?.message == requestMsg.tooManyRequests || /timeout/i.test(String(err?.message ?? ''))
 
 export const getPlayQuality = (
   preferredQuality: LX.Quality,
@@ -492,14 +510,13 @@ export const getPlayQuality = (
 
   for (let i = searchIndex; i < QUALITY_RANK.length; i++) {
     const quality = QUALITY_RANK[i]
-    if (availableQualities[quality]) {
-      console.log(`[音质选择] 偏好: ${preferredQuality} -> 实际: ${quality}`)
-      return quality
-    }
+    if (availableQualities[quality]) return quality
   }
-
-  console.log(`[音质选择] 偏好: ${preferredQuality} -> 兜底: 128k`)
-  return '128k'
+  for (let i = searchIndex - 1; i >= 0; i--) {
+    const quality = QUALITY_RANK[i]
+    if (availableQualities[quality]) return quality
+  }
+  return validPreferredQuality
 }
 
 export const getOnlineOtherSourceMusicUrl = async({
@@ -632,11 +649,7 @@ export const getOnlineOtherSourceMusicUrl = async({
       })
       .catch(async(err: any) => {
         if (isFetchCancelled(err)) throw err
-        if (err.message == requestMsg.tooManyRequests) {
-          userApiLog.error('[换源播放]   请求失败 - 请求过于频繁')
-          throw err
-        }
-        markDeadQuality(musicInfo.id, currentApiId(), musicInfo.source, currentQuality)
+        if (!isTransientFetchError(err)) markDeadQuality(musicInfo.id, currentApiId(), musicInfo.source, currentQuality)
         userApiLog.error(`[换源播放]   音质 ${currentQuality} 请求失败: ${err?.message || err}`)
 
         if (qualities.length > 1) {
@@ -648,15 +661,7 @@ export const getOnlineOtherSourceMusicUrl = async({
       })
   }
 
-  const availableQualities = Object.keys(musicInfo.meta._qualitys ?? {}) as LX.Quality[]
-  const sortedQualities = availableQualities
-    .filter(q => QUALITY_RANK.includes(q))
-    .sort((a, b) => QUALITY_RANK.indexOf(a) - QUALITY_RANK.indexOf(b))
-
-  const startIndex = sortedQualities.indexOf(itemQuality)
-  const fallbackQualities = atLeast320k(startIndex >= 0
-    ? sortedQualities.slice(startIndex)
-    : sortedQualities)
+  const fallbackQualities = qualityFallbacks(itemQuality, musicInfo)
 
   userApiLog.info('[换源播放]   未命中缓存，发起网络请求获取播放地址')
 
@@ -670,9 +675,7 @@ export const getOnlineOtherSourceMusicUrl = async({
       return { musicInfo, url: upgradeWyHttps(url), quality: type, isFromCache: false, verified: false }
     })
     .catch(async(err: any) => {
-      if (err.message == requestMsg.tooManyRequests) {
-        throw err
-      }
+      if (isFetchCancelled(err)) throw err
       userApiLog.error('[换源播放]   该音源所有音质均尝试失败')
       userApiLog.info('[换源播放]   尝试下一个音源...')
       return getOnlineOtherSourceMusicUrl({
@@ -718,7 +721,7 @@ export const getUserDefinedSourceList = (
   // 1) 白耗换源尝试次数（maxRetry 被这些必然失败的“音源”吃光）；
   // 2) 换源期间 common.apiSource 被写成非法值，并行的歌词 / 封面 / 预加载请求全部失败。
   // 因此这里只返回用户导入的自定义音源。
-  // 排序：当前音源放最后 —— 先试其它脚本，最后再重试当前脚本（故障可能是瞬时的）。
+  // 排序：当前音源排第一（栖弦启用顺序即优先级；LX 以用户当前选中脚本为第一优先），冷却中的沉底。
   return userApiState.list
     .filter(api => /^user_api/.test(api.id) && api.id !== excludeSourceId)
     .map(api => ({ id: api.id, name: api.name }))
@@ -729,13 +732,84 @@ export const getUserDefinedSourceList = (
     })
 }
 
+// —— 栖弦式串行取链（CyShineMusic 1.1.5 语义移植，MIT，见 THIRD_PARTY_NOTICES）——
+// 音质外层、脚本内层严格串行：先在起始档把所有已启用脚本试完，再降一档；
+// 每源每档硬上界 6 秒（userApi 层），超时/失败切下一个，不整首重试、不延迟重试；
+// 降档到底到 128k；原平台 ID 直取不设歌名/歌手/时长闸（翻唱/Live 身份即歌单条目本身）。
+// 与栖弦的差异：LX 脚本单上下文，换脚本须销毁重建 JSContext（成功首腿不换、零成本，
+// 只有失败路径才付切换成本）；跨平台救援保留在直取全失败之后（栖弦没有，LX 保成功率）。
+export interface DirectAttemptResult {
+  url: string
+  type: LX.Quality
+  apiId: string
+  apiName: string
+}
+
+const awaitApiInit = async(): Promise<boolean> => {
+  return Promise.race([
+    global.lx.apiInitPromise[0],
+    new Promise<boolean>((resolve) => { setTimeout(() => { resolve(false) }, 12_000) }),
+  ])
+}
+
+export const tryDirectSerial = async({
+  musicInfo,
+  qualities,
+  onlyPluginId,
+}: {
+  musicInfo: LX.Music.MusicInfoOnline
+  qualities: LX.Quality[]
+  onlyPluginId?: string
+}): Promise<DirectAttemptResult> => {
+  const platformSdk = (musicSdk as any)[musicInfo.source]
+  if (!platformSdk?.getMusicUrl) throw new Error(global.i18n.t('toggle_source_failed'))
+  const originalApiSource = settingState.setting['common.apiSource']
+  const scriptList = getUserDefinedSourceList()
+  const scripts = onlyPluginId
+    ? scriptList.filter(s2 => s2.id === onlyPluginId)
+    : scriptList.length ? scriptList : [{ id: originalApiSource, name: currentApiName() }]
+  if (!scripts.length) throw new Error(global.i18n.t('toggle_source_failed'))
+  const fetchGeneration = currentFetchGeneration()
+  let lastError: any = new Error(global.i18n.t('toggle_source_failed'))
+  try {
+    for (const q of qualities) {
+      for (const script of scripts) {
+        if (!isFetchGenerationCurrent(fetchGeneration)) throw fetchCancelledError()
+        if (global.lx.isPlayedStop) throw fetchCancelledError()
+        if (isDeadQuality(musicInfo.id, script.id, musicInfo.source, q)) continue
+        if (settingState.setting['common.apiSource'] !== script.id) {
+          setApiSource(script.id)
+          if (!(await awaitApiInit())) {
+            lastError = new Error('source init failed')
+            continue
+          }
+        }
+        try {
+          const result: { url: string, type: LX.Quality } = await withFetchCancel(
+            (musicSdk as any)[musicInfo.source].getMusicUrl(toOldMusicInfo(musicInfo), q),
+          )
+          if (!result?.url || result.url.length < 10) throw new Error('empty url')
+          if (isDeadUrl(musicInfo.id, result.url)) throw new Error('dead url')
+          return { url: upgradeWyHttps(result.url), type: result.type ?? q, apiId: script.id, apiName: script.name }
+        } catch (err: any) {
+          if (isFetchCancelled(err)) throw err
+          lastError = err
+          if (!isTransientFetchError(err)) markDeadQuality(musicInfo.id, script.id, musicInfo.source, q)
+          userApiLog.error(`[串行取链] ${script.name} ${musicInfo.source} ${q} 失败: ${err?.message || err}`)
+        }
+      }
+    }
+  } finally {
+    if (settingState.setting['common.apiSource'] !== originalApiSource) setApiSource(originalApiSource)
+  }
+  throw lastError
+}
+
 export const tryUserDefinedSourceToggle = async({
   musicInfo,
-  maxRetry,
   onToggleSource,
   quality,
   onlyPluginId,
-  timeoutMs,
   fetchMusicId,
 }: {
   musicInfo: LX.Music.MusicInfoOnline
@@ -754,48 +828,16 @@ export const tryUserDefinedSourceToggle = async({
   verified?: boolean
   apiSourceName?: string
 }> => {
-  // 原作者逻辑：播放失败策略里串行逐插件试（每插件 8s、当前排最后、试完还原 apiSource）
-  const sourceList = getUserDefinedSourceList(musicInfo.source)
-  const candidates = (onlyPluginId ? sourceList.filter(s2 => s2.id === onlyPluginId) : sourceList).slice(0, Math.max(maxRetry, 1))
-  const platformSdk = (musicSdk as any)[musicInfo.source]
-  if (!platformSdk?.getMusicUrl || !candidates.length) throw new Error(global.i18n.t('toggle_source_failed'))
+  onToggleSource(musicInfo)
   const preferredQuality = quality ?? settingState.setting['player.playQuality']
   const targetQuality = getPlayQuality(preferredQuality, musicInfo)
-  const available = Object.keys(musicInfo.meta._qualitys ?? {}) as LX.Quality[]
-  const sorted = available.filter(q => QUALITY_RANK.includes(q)).sort((a, b2) => QUALITY_RANK.indexOf(a) - QUALITY_RANK.indexOf(b2))
-  const startIdx = sorted.indexOf(targetQuality)
-  const qualities = atLeast320k(startIdx >= 0 ? sorted.slice(startIdx) : sorted)
-  if (!qualities.length) throw new Error(global.i18n.t('toggle_source_failed'))
-  const originalApiSource = settingState.setting['common.apiSource']
-  const perPluginTimeout = timeoutMs ?? 8000
-  try {
-    for (const source of candidates) {
-      if (global.lx.isPlayedStop) break
-      onToggleSource(musicInfo)
-      setApiSource(source.id)
-      if (!(await global.lx.apiInitPromise[0])) continue
-      for (const q of qualities) {
-        if (isDeadQuality(musicInfo.id, source.id, musicInfo.source, q)) continue
-        try {
-          const result: { url: string, type: LX.Quality } = await Promise.race([
-            withFetchCancel(musicSdk[musicInfo.source].getMusicUrl(toOldMusicInfo(musicInfo), q)),
-            new Promise((_resolve, reject) => setTimeout(() => { reject(new Error('toggle plugin timeout')) }, perPluginTimeout)),
-          ])
-          if (result?.url && !isDeadUrl(musicInfo.id, result.url)) {
-            playerActions.setFetchSourceText(fetchMusicId ?? musicInfo.id, `${musicInfo.source} 平台 · ${source.name} · ${result.type ?? q}`)
-            return { url: upgradeWyHttps(result.url), musicInfo, quality: result.type ?? q, isFromCache: false, verified: false, apiSourceName: source.name }
-          }
-        } catch (err: any) {
-          if (isFetchCancelled(err)) throw err
-          if (err?.message == requestMsg.tooManyRequests) throw err
-          markDeadQuality(musicInfo.id, source.id, musicInfo.source, q)
-        }
-      }
-    }
-  } finally {
-    if (settingState.setting['common.apiSource'] !== originalApiSource) setApiSource(originalApiSource)
-  }
-  throw new Error(global.i18n.t('toggle_source_failed'))
+  const result = await tryDirectSerial({
+    musicInfo,
+    qualities: qualityFallbacks(targetQuality, musicInfo),
+    onlyPluginId,
+  })
+  playerActions.setFetchSourceText(fetchMusicId ?? musicInfo.id, `${musicInfo.source} 平台 · ${result.apiName} · ${result.type}`)
+  return { url: result.url, musicInfo, quality: result.type, isFromCache: false, verified: false, apiSourceName: result.apiName }
 }
 
 /**
@@ -878,138 +920,46 @@ export const handleGetOnlineMusicUrl = async({
     return { url: cachedUrl, musicInfo, quality: targetQuality, isFromCache: true, verified: undefined }
   }
 
-  const tryGetMusicUrlWithFallback = async(qualities: LX.Quality[], info: LX.Music.MusicInfoOnline = musicInfo): Promise<{ url: string, type: LX.Quality }> => {
-    if (qualities.length === 0) {
-      throw new Error('no available quality')
-    }
-
-    const currentQuality = qualities[0]
-
-    const oldMusicInfo = toOldMusicInfo(info)
-
-    if (isDeadQuality(info.id, currentApiId(), info.source, currentQuality)) {
-      userApiLog.info(`[在线播放]   跳过死档 ${currentQuality}（已确认拿不到流，不再重复刷新）`)
-      if (qualities.length > 1) return tryGetMusicUrlWithFallback(qualities.slice(1), info)
-      throw new Error('dead quality')
-    }
-    let reqPromise
-    try {
-      reqPromise = withFetchCancel(musicSdk[info.source].getMusicUrl(
-        oldMusicInfo,
-        currentQuality,
-      ))
-    } catch (err: any) {
-      reqPromise = Promise.reject(err)
-    }
-
-    return reqPromise
-      .then((result: { url: string, type: LX.Quality }) => {
-        if (!result.url || result.url.length < 10) {
-          userApiLog.warn('[在线播放]   警告: 播放地址可能无效')
-        }
-        if (isDeadUrl(info.id, result.url)) {
-          markDeadQuality(info.id, currentApiId(), info.source, currentQuality)
-          throw new Error('dead url')
-        }
-        return result
-      })
-      .catch(async(err: any) => {
-        if (isFetchCancelled(err)) throw err
-        if (err.message == requestMsg.tooManyRequests) {
-          throw err
-        }
-        markDeadQuality(info.id, currentApiId(), info.source, currentQuality)
-        userApiLog.error(`[在线播放]   音质 ${currentQuality} 请求失败: ${err?.message || err}`)
-
-        if (qualities.length > 1) {
-          userApiLog.info('[在线播放]   尝试更低音质...')
-          return tryGetMusicUrlWithFallback(qualities.slice(1), info)
-        }
-
-        throw err
-      })
-  }
-
-  const availableQualities = Object.keys(musicInfo.meta._qualitys ?? {}) as LX.Quality[]
-  const sortedQualities = availableQualities
-    .filter(q => QUALITY_RANK.includes(q))
-    .sort((a, b) => QUALITY_RANK.indexOf(a) - QUALITY_RANK.indexOf(b))
-
-  const startIndex = sortedQualities.indexOf(targetQuality)
-  const fallbackQualities = atLeast320k(startIndex >= 0
-    ? sortedQualities.slice(startIndex)
-    : sortedQualities)
-
-  // 聚合专用链（借 LX-F）：当前脚本是聚合时走专用链——降音质（直取逐档
-  // 降到 320k）→ 换平台（跨平台逐平台降档）→ 换脚本（播放失败策略里
-  // tryUserDefinedSourceToggle）→ 下一首兜底（setMusicUrl 失败跳下一首），
-  // 链走完不回落普通策略（不做普通重试/延迟重试）。普通脚本顺序不变。
   const fetchGeneration = currentFetchGeneration()
-  const aggregate = await isAggregateApi(currentApiId()).catch(() => false)
-  if (aggregate) userApiLog.info('[在线播放] 聚合脚本，走聚合专用链')
   const assertFetchCurrent = () => {
     if (!isFetchGenerationCurrent(fetchGeneration)) throw fetchCancelledError()
   }
 
-  // 跨平台换源：单音源直取失败 / 并行抢全失败后，先弹换源提示，再按平台
-  // 挨个搜其它平台的同名歌曲取链（两处共用）。
-  const fallbackToOtherSource = async(err: any, preSearched?: Promise<any>) => {
-    userApiLog.info('[在线播放] 尝试切换到其他音源...')
+  // 跨平台救援：栖弦式直取（逐脚本×逐档降到 128k）全失败后才进。
+  // 救援候选经版本感知精准匹配（findMusic）：双歌手全对上、Live 目标只认 Live，
+  // 宁可失败跳下一首，不拿录音室版/独唱版顶替翻唱与双人 Live。
+  const fallbackToOtherSource = async(err: any) => {
+    userApiLog.info('[在线播放] 直取全失败，跨平台救援...')
     onToggleSource()
-
-    // preSearched 是抢链期间对冲启动的跨平台搜索（见下方 hedgeTimer）；
-    // 对冲搜索失败（null）时在这里重新搜，不拿失败结果当无结果。
-    const searchPromise = preSearched
-      ? preSearched.then((r: any) => r ?? getOtherSource(musicInfo))
-      : getOtherSource(musicInfo)
-    return searchPromise.then(async(otherSource) => {
-      userApiLog.info(`[在线播放] 搜索到 ${otherSource.length} 个其他音源`)
-      if (otherSource.length > 0) {
-        userApiLog.info('[在线播放] 搜索到的音源列表:')
-        otherSource.forEach((item: any, index: number) => {
-          userApiLog.info(`[在线播放]   ${index + 1}. ${item.source} - "${item.name}" - "${item.singer}"`)
-        })
-        return getOnlineOtherSourceMusicUrl({
-          musicInfos: [...otherSource],
-          onToggleSource,
-          quality,
-          isRefresh,
-          retryedSource: [musicInfo.source, ...failedSourceKeys(musicInfo.id)],
-          fetchMusicId: fetchMusicId ?? musicInfo.id,
-        }).then((result) => {
-          assertFetchCurrent()
-          clearDeadForMusic(musicInfo.id)
-          void saveOtherSourceFromStore(musicInfo.id, [result.musicInfo])
-          return result
-        })
-      }
-      userApiLog.error('[在线播放] ========== 获取失败 ==========')
-      userApiLog.error('[在线播放] 未找到其他可用音源')
-      throw err
+    const otherSource = await getOtherSource(musicInfo)
+    if (!otherSource.length) throw err
+    const result = await getOnlineOtherSourceMusicUrl({
+      musicInfos: [...otherSource],
+      onToggleSource,
+      quality,
+      isRefresh,
+      retryedSource: [musicInfo.source, ...failedSourceKeys(musicInfo.id)],
+      fetchMusicId: fetchMusicId ?? musicInfo.id,
     })
+    assertFetchCurrent()
+    clearDeadForMusic(musicInfo.id)
+    void saveOtherSourceFromStore(`${musicInfo.id}_v2`, [result.musicInfo])
+    return result
   }
 
-  // 原作者逻辑：当前插件直取原平台，逐档降到 320k 止；失败跨平台换源逐平台降档。
-  return tryGetMusicUrlWithFallback(fallbackQualities)
-    .then(({ url, type }) => {
-      assertFetchCurrent()
-      clearDeadForMusic(musicInfo.id)
-      playerActions.setFetchSourceText(fetchMusicId ?? musicInfo.id, `${musicInfo.source} 平台 · ${/^user_api/.test(settingState.setting['common.apiSource']) ? currentApiName() : '内置'} · ${type}`)
-      return { musicInfo, url: upgradeWyHttps(url), quality: type, isFromCache: false, verified: false }
+  try {
+    const result = await tryDirectSerial({
+      musicInfo,
+      qualities: qualityFallbacks(targetQuality, musicInfo),
     })
-    .catch(async(err: any) => {
-      if (isFetchCancelled(err)) throw err
-      if (!allowToggleSource) {
-        throw err
-      }
-
-      if (err.message == requestMsg.tooManyRequests) {
-        throw err
-      }
-
-      // 直取全档失败：跨平台换源
-      return fallbackToOtherSource(err)
-    })
+    assertFetchCurrent()
+    clearDeadForMusic(musicInfo.id)
+    playerActions.setFetchSourceText(fetchMusicId ?? musicInfo.id, `${musicInfo.source} 平台 · ${result.apiName} · ${result.type}`)
+    return { musicInfo, url: result.url, quality: result.type, isFromCache: false, verified: false }
+  } catch (err: any) {
+    if (isFetchCancelled(err) || !allowToggleSource) throw err
+    return fallbackToOtherSource(err)
+  }
 }
 
 export const getOnlineOtherSourcePicUrl = async({

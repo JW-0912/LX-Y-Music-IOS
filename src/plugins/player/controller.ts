@@ -1,36 +1,20 @@
 import TrackPlayer from 'react-native-track-player'
 import { Platform } from 'react-native'
 import BackgroundTimer from 'react-native-background-timer'
-import { exitApp } from '@/core/common'
-import { isGettingUrlIdGateActive, playNext, setMusicUrl } from '@/core/player/player'
-import { getNextTryQuality, getLastTryQuality, removeMusicUrl, removeAllMusicUrl, markFailedSource } from '@/core/music/utils'
+import { getCurrentStreamInfo, isGettingUrlIdGateActive, playNext, setMusicUrl } from '@/core/player/player'
+import { getLastTryQuality, removeAllMusicUrl } from '@/core/music/utils'
+import { invalidateFetchOnSound, markDeadQuality, markDeadUrl } from '@/core/music/aggregateSource'
 import { setStatusText } from '@/core/player/playStatus'
 import playerState from '@/store/player/state'
 import settingState from '@/store/setting/state'
-import { savePlayInfo, removeOtherSource } from '@/utils/data'
+import { removeOtherSource } from '@/utils/data'
 import { addPlayHook } from '@/plugins/lyric'
 import { isEmpty, setStop } from './utils'
 import { isAetherActive } from './aetherPlayer'
 import { initUnifiedPlayerEngine, onUnifiedPlayerEvent } from './engine'
 import { updateMetaData } from './playList'
-import { invalidateFetchOnSound } from '@/core/music/aggregateSource'
 
 let isInitialized = false
-
-const handleExitApp = async(reason: string) => {
-  global.lx.isPlayedStop = false
-  // 对齐上游 usePlaybackPersistence 的 beforeunload 兜底：退出前把当前进度落盘。
-  // time 按开关取值（关闭「记住播放进度」存 0，下次从头播），与常规保存一致
-  if (playerState.playMusicInfo.musicInfo && playerState.playMusicInfo.listId) {
-    void savePlayInfo({
-      time: settingState.setting['player.isSavePlayTime'] ? playerState.progress.nowPlayTime : 0,
-      maxTime: playerState.progress.maxPlayTime,
-      listId: playerState.playMusicInfo.listId,
-      index: playerState.playInfo.playIndex,
-    }).catch(() => {})
-  }
-  exitApp(reason)
-}
 
 export const initUnifiedPlayerController = () => {
   if (isInitialized) return
@@ -53,16 +37,18 @@ export const initUnifiedPlayerController = () => {
     // 跳歌），完全交由用户手动处理。
     if (!settingState.setting['player.autoSkipOnError']) return
     clearLoadingTimeout()
+    // 栖弦卡死恢复：缓冲 12 秒无进展视为该源失败，排除后重取；同首第二次直接下一首
     loadingTimeout = BackgroundTimer.setTimeout(() => {
       if (prevTimeoutId == playerState.musicInfo.id) {
         prevTimeoutId = null
-        void playNext(true)
+        if (!global.lx.isPlayedStop) void playNext(true)
       } else {
         prevTimeoutId = playerState.musicInfo.id
+        excludeCurrentAttempt()
         void removeAllMusicUrl(playerState.playMusicInfo.musicInfo as LX.Music.MusicInfo).catch(() => {})
         if (playerState.playMusicInfo.musicInfo) setMusicUrl(playerState.playMusicInfo.musicInfo, true)
       }
-    }, 25000)
+    }, 12000)
   }
 
   const clearDelayNextTimeout = () => {
@@ -79,7 +65,7 @@ export const initUnifiedPlayerController = () => {
         return
       }
       void playNext(true)
-    }, 5000)
+    }, 0)
   }
 
   const resetRecoveryState = () => {
@@ -89,50 +75,36 @@ export const initUnifiedPlayerController = () => {
     clearLoadingTimeout()
   }
 
+  // 播放失败排除：当前 URL 记死链、当前档记死档，串行取链重跑时自动跳过
+  // 该组合、试同档其它脚本或降档（栖弦排除语义的 LX 落点）。
+  const excludeCurrentAttempt = () => {
+    const info = playerState.playMusicInfo.musicInfo
+    if (!info || !('source' in info)) return
+    const stream = getCurrentStreamInfo()
+    if (stream.musicId == info.id && stream.url) markDeadUrl(info.id, stream.url)
+    const quality = stream.quality ?? getLastTryQuality(info.id)
+    if (quality) markDeadQuality(info.id, settingState.setting['common.apiSource'], info.source, quality)
+  }
+
   const handleControllerError = () => {
     if (!playerState.musicInfo.id) return
     clearLoadingTimeout()
     if (global.lx.isPlayedStop) return
     if (!isEmpty()) void setStop()
 
-    // 【对齐上游 usePlayEvent.handleError】失败策略：① 音质逐级降级重试 →
-    // ② 同 URL 刷新 ×2 → ③ 失败终态（错误状态 + 延迟自动跳下一首）
-    if (playerState.playMusicInfo.musicInfo) {
-      const currentMusicInfo = playerState.playMusicInfo.musicInfo
-      // ① 高音质 URL 可能返回无法解码的加密内容，逐级降低音质重试（在线、非本地）
-      if ('source' in currentMusicInfo && currentMusicInfo.source != 'local') {
-        const onlineInfo = currentMusicInfo
-        const urlSourceInfo = (onlineInfo.meta.toggleMusicInfo ?? onlineInfo)
-        const lastQuality = getLastTryQuality(urlSourceInfo.id) ?? getLastTryQuality(currentMusicInfo.id)
-        const nextQuality = getNextTryQuality(settingState.setting['player.playQuality'], urlSourceInfo, lastQuality)
-        if (nextQuality) {
-          if (lastQuality) {
-            void removeMusicUrl(urlSourceInfo, lastQuality).catch(() => {})
-            if (urlSourceInfo !== currentMusicInfo) void removeMusicUrl(currentMusicInfo as LX.Music.MusicInfo, lastQuality).catch(() => {})
-          }
-          setMusicUrl(currentMusicInfo, true, nextQuality)
-          setStatusText(global.i18n.t('player__refresh_url'))
-          return
-        }
-      }
-      // ② 若音频 URL 无效则尝试刷新 2 次 URL
-      if (retryNum < 2) {
-        retryNum++
-        void removeAllMusicUrl(currentMusicInfo as LX.Music.MusicInfo).catch(() => {})
-        if ('source' in currentMusicInfo) markFailedSource(currentMusicInfo.id, currentMusicInfo.source)
-        void removeOtherSource(currentMusicInfo.id).catch(() => {})
-        setMusicUrl(currentMusicInfo, true)
-        setStatusText(global.i18n.t('player__refresh_url'))
-        return
-      }
+    // 栖弦语义：排除失败源后串行续跑（同档其它脚本→降档到底），
+    // 不再逐档手动降、不再同链刷新两次。续跑上限防死循环，耗尽跳下一首。
+    if (playerState.playMusicInfo.musicInfo && retryNum < 10) {
+      retryNum++
+      excludeCurrentAttempt()
+      void removeAllMusicUrl(playerState.playMusicInfo.musicInfo as LX.Music.MusicInfo).catch(() => {})
+      void removeOtherSource(playerState.playMusicInfo.musicInfo.id).catch(() => {})
+      setMusicUrl(playerState.playMusicInfo.musicInfo, true)
+      setStatusText(global.i18n.t('player__refresh_url'))
+      return
     }
-
-    // ③ 全部失败：标记错误状态，延迟自动跳下一首（本端无 autoSkipOnError 设置项，
-    // 保持上游默认开启的自动跳过语义；后台立即跳由 playNext 直达）
     setStatusText(global.i18n.t('player__error'))
-    // 【对齐上游 usePlayEvent.handleError 终态】autoSkipOnError 关闭时停留错误状态，
-    // 不自动跳下一首
-    if (settingState.setting['player.autoSkipOnError']) setTimeout(addDelayNextTimeout)
+    if (settingState.setting['player.autoSkipOnError'] && !global.lx.isPlayedStop) setTimeout(addDelayNextTimeout)
   }
   onUnifiedPlayerEvent(async(event) => {
     // 换源闸门：换源期间丢弃旧引擎事件（避免把上一首的收尾事件当成新歌的），但闸门
@@ -191,7 +163,6 @@ export const initUnifiedPlayerController = () => {
             global.app_event.pause()
             break
         }
-        if (global.lx.isPlayedStop) void handleExitApp('Timeout Exit')
         break
       case 'error':
         global.app_event.error()
@@ -201,7 +172,7 @@ export const initUnifiedPlayerController = () => {
       case 'trackChanged':
         global.lx.playerTrackId = event.trackId
         if (event.info?.track == null) return
-        if (global.lx.isPlayedStop) return handleExitApp('Timeout Exit')
+        if (global.lx.isPlayedStop) return
         if (Platform.OS == 'ios' && event.driver == 'trackPlayer') {
           void TrackPlayer.setVolume(settingState.setting['player.volume'])
         }

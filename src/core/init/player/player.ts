@@ -1,5 +1,6 @@
 import { addPlayedList, clearPlayedList } from '@/core/player/playedList'
 import { pause, playNext } from '@/core/player/player'
+import { registerTimeoutPauseHandler } from '@/core/player/timeoutExit'
 import { setStatusText, setIsPlay } from '@/core/player/playStatus'
 // import { resetPlayerMusicInfo } from '@/core/player/playInfo'
 import { setStop } from '@/plugins/player'
@@ -13,6 +14,7 @@ import { Platform } from 'react-native'
 
 
 export default async(setting: LX.AppSetting) => {
+  registerTimeoutPauseHandler(() => { void pause() })
   void enforceCacheLimit((setting['player.cacheLimit'] || 0) * 1024 * 1024)
 
   const setPlayStatus = () => {

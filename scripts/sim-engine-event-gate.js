@@ -91,7 +91,7 @@ const structuralReasons = ({ player, controller }) => {
       reasons.push('controller 仍直接用 global.lx.gettingUrlId 判闸门（无上界）')
     }
   }
-  if (!/^import \{ isGettingUrlIdGateActive, playNext, setMusicUrl \} from '@\/core\/player\/player'$/m.test(controller)) {
+  if (!/^import \{[^}]*\bisGettingUrlIdGateActive\b[^}]*\} from '@\/core\/player\/player'$/m.test(controller)) {
     reasons.push('controller 没有从 core/player/player 引入 isGettingUrlIdGateActive')
   }
 

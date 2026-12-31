@@ -110,7 +110,7 @@ export const searchMusic = async({ name, singer, source: s, limit = 25 }) => {
 }
 
 export const findMusic = async(musicInfo) => {
-  const { name, singer, albumName, interval, source: s } = musicInfo
+  const { name, singer, albumName, interval, source: s, targetName, targetSinger } = musicInfo
   console.log('[在线匹配] ========== 开始匹配 ==========')
   console.log(`[在线匹配] 输入信息: 歌名="${name}", 歌手="${singer}", 专辑="${albumName}", 时长="${interval}", 来源="${s}"`)
 
@@ -174,9 +174,14 @@ export const findMusic = async(musicInfo) => {
   const fInterval = getIntv(interval)
   console.log(`[在线匹配] 清理后: 歌名="${fMusicName}", 歌手="${fSinger}", 专辑="${fAlbumName}", 时长=${fInterval}`)
 
-  const isEqualsInterval = (intv) => {
-    // 如果本地时长为0（如WebDAV文件），跳过时长匹配
+  // 版本感知（2026-12-31）：目标本身是 Live/现场版时，候选必须带 Live 证据，
+  // 录音室版无论时长多接近都拒（旧闸抹掉 Live 标记后靠时长挡，接近就顶替）；
+  // Live 对 Live 时长放宽（掌声/talking/剪辑差异），录音室对录音室仍 ≤3 秒。
+  const liveRxp = /live|现场|演唱会/i
+  const targetIsLive = liveRxp.test(targetName || name || '') || liveRxp.test(albumName || '')
+  const isEqualsInterval = (intv, itemIsLive) => {
     if (!fInterval || !intv) return true
+    if (targetIsLive && itemIsLive) return Math.abs(fInterval - intv) <= Math.max(15, fInterval * 0.05)
     return Math.abs(fInterval - intv) <= 3
   }
   const isIncludesName = (name) => fMusicName.includes(name) || name.includes(fMusicName)
@@ -186,12 +191,24 @@ export const findMusic = async(musicInfo) => {
   // 如 A-Lin -> alin、Jay Chou -> jaychou、G.E.M. -> gem。
   const SINGER_ALIAS = { alin: '黄丽玲', jaychou: '周杰伦', jolintsai: '蔡依林', easonchan: '陈奕迅', gem: '邓紫棋', jjlin: '林俊杰', leehomwang: '王力宏', stefaniesun: '孙燕姿', mayday: '五月天', sodagreen: '苏打绿', khalilfong: '方大同', davidtao: '陶喆', amei: '张惠妹', rainieyang: '杨丞琳', cyndiwang: '王心凌', angelachang: '张韶涵', fishleong: '梁静茹', tanyachua: '蔡健雅', ayue: '张震岳' }
   const canonSinger = (n) => SINGER_ALIAS[n] ?? n
-  const singerSet = (str) => new Set(String(str || '').split(singersRxp).map(x => canonSinger(filterStr(x).toLowerCase())).filter(Boolean))
-  const targetSingers = singerSet(singer)
+  const singerSet = (str) => {
+    const raw = String(str || '')
+    let parts = raw.split(singersRxp)
+    // 空格分隔的中文多歌手（如「林俊杰 胡彦斌」无顿号）：每段都是 2-4 字中文名才拆，
+    // 英文名含空格不拆，避免把一个人拆成两个。
+    if (parts.length == 1 && raw.includes(' ')) {
+      const tokens = raw.trim().split(/\s+/)
+      if (tokens.length > 1 && tokens.every(t => /^[\u4e00-\u9fa5]{2,4}$/.test(t))) parts = tokens
+    }
+    return new Set(parts.map(x => canonSinger(filterStr(x).toLowerCase())).filter(Boolean))
+  }
+  const targetSingers = singerSet(targetSinger || singer)
   const isIncludesSinger = (itemSinger) => {
     if (!targetSingers.size) return true
     const set = singerSet(itemSinger)
-    return [...targetSingers].some(x => set.has(x))
+    // 双人/多人目标必须全对上（旧「至少一位」会放进独唱版顶替双人 Live）；
+    // 单歌手目标即全等。翻唱目标歌手是翻唱者本人，原唱单独出现即拒。
+    return [...targetSingers].every(x => set.has(x))
   }
   const isEqualsAlbum = (album) => (fAlbumName ? fAlbumName == album : true)
 
@@ -206,9 +223,12 @@ export const findMusic = async(musicInfo) => {
         item.fAlbumName = filterStr(String(item.albumName ?? '').toLowerCase())
         item.fInterval = getIntv(item.interval)
 
-        // Live 版时长常与录音室版差很多，带 live/现场标记时放宽时长校验
-        const isLiveItem = /live|现场/i.test(item.name || '')
-        if (!isLiveItem && !isEqualsInterval(item.fInterval)) {
+        const isLiveItem = liveRxp.test(item.name || '') || liveRxp.test(item.albumName || '')
+        if (targetIsLive && !isLiveItem) {
+          item.name = null
+          continue
+        }
+        if (!isEqualsInterval(item.fInterval, isLiveItem)) {
           item.name = null
           continue
         }

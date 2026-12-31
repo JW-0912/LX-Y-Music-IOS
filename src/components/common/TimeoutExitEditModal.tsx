@@ -14,8 +14,6 @@ import {
   useTimeoutExitTimeInfo,
 } from '@/core/player/timeoutExit'
 import { useI18n } from '@/lang'
-import CheckBox from './CheckBox'
-import { useSettingValue } from '@/store/setting/hook'
 import { updateSetting } from '@/core/common'
 import settingState from '@/store/setting/state'
 
@@ -89,25 +87,6 @@ const TimeInput = forwardRef<TimeInputType, {}>((props, ref) => {
     />
   )
 })
-
-const Setting = () => {
-  const t = useI18n()
-  const timeoutExitPlayed = useSettingValue('player.timeoutExitPlayed')
-  const onCheckChange = (check: boolean) => {
-    updateSetting({ 'player.timeoutExitPlayed': check })
-  }
-
-  return (
-    <View style={styles.checkbox}>
-      <CheckBox
-        check={timeoutExitPlayed}
-        variant="plain"
-        label={t('timeout_exit_label_isPlayed')}
-        onChange={onCheckChange}
-      />
-    </View>
-  )
-}
 
 export const useTimeInfo = () => {
   const [exitTimeInfo, setExitTimeInfo] = useState({
@@ -233,7 +212,6 @@ export default forwardRef<TimeoutExitEditModalType, TimeoutExitEditModalProps>(
             <TimeInput ref={timeInputRef} />
             <Text style={styles.inputLabel}>{t('timeout_exit_min')}</Text>
           </View>
-          <Setting />
         </View>
       </ConfirmAlert>
     ) : null

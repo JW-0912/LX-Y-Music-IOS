@@ -1,9 +1,6 @@
 import { useEffect, useState } from 'react'
 import { AppState } from 'react-native'
 import BackgroundTimer from 'react-native-background-timer'
-import { exitApp } from '@/core/common'
-import playerState from '@/store/player/state'
-import settingState from '@/store/setting/state'
 
 type TimeoutMode = 'off' | 'timer'
 
@@ -34,16 +31,19 @@ const timeoutTools = {
   hooksTimer: null as ReturnType<typeof setInterval> | null,
   appActive: AppState.currentState === 'active',
   startTime: 0,
+  deadlineAt: 0,
   time: -1,
   mode: 'off' as TimeoutMode,
   timeHooks: [] as Hook[],
+  // 栖弦语义：到期直接暂停在当前位置，不等播完、不退出、不清队列。
+  // isPlayedStop 在此复用为「睡眠定时已暂停」闩：阻止自动下一首/失败跳歌/
+  // 在途取链起播；用户手动播放/切歌时清除（player.ts 各手动入口）。
+  // 旧实现到期只置标记等播完或 exitApp 销毁播放器，且标记会被切歌清掉，
+  // 是定时失效的根源路径。
   exit() {
-    if (settingState.setting['player.timeoutExitPlayed'] && playerState.isPlay) {
-      global.lx.isPlayedStop = true
-      this.callHooks()
-    } else {
-      exitApp('Timeout Exit')
-    }
+    global.lx.isPlayedStop = true
+    this.callHooks()
+    pauseHandler?.()
   },
   getTime() {
     return Math.max(this.time - Math.round((performance.now() - this.startTime) / 1000), -1)
@@ -73,6 +73,11 @@ const timeoutTools = {
     }
     if (this.hooksTimer != null) return
     this.hooksTimer = setInterval(() => {
+      if (this.mode == 'timer' && this.deadlineAt > 0 && Date.now() >= this.deadlineAt) {
+        this.clearTimer()
+        this.exit()
+        return
+      }
       this.callHooks()
     }, 1000)
   },
@@ -82,6 +87,7 @@ const timeoutTools = {
       this.bgTimeout = null
     }
     this.time = -1
+    this.deadlineAt = 0
     if (resetMode && this.mode == 'timer') this.mode = 'off'
     this.syncHooksTimer()
     this.callHooks()
@@ -91,6 +97,7 @@ const timeoutTools = {
     this.mode = 'timer'
     this.time = time
     this.startTime = performance.now()
+    this.deadlineAt = Date.now() + time * 1000
     // 到期必须能在后台触发：BackgroundTimer（原生定时器 + 后台任务断言）只在到期这一拍
     // 唤醒一次；倒计时 UI 刷新用普通 setInterval，并被 syncHooksTimer 门控在「前台 +
     // 有 UI 订阅」时才运行。
@@ -119,9 +126,19 @@ AppState.addEventListener('change', (state) => {
   const active = state === 'active'
   if (active === timeoutTools.appActive) return
   timeoutTools.appActive = active
-  if (active) timeoutTools.callHooks()
+  // 后台挂起导致到期定时器延迟时，回前台按墙钟 deadline 立即过期暂停
+  if (active && timeoutTools.mode == 'timer' && timeoutTools.deadlineAt > 0 && Date.now() >= timeoutTools.deadlineAt) {
+    timeoutTools.clearTimer()
+    timeoutTools.exit()
+  } else if (active) timeoutTools.callHooks()
   timeoutTools.syncHooksTimer()
 })
+
+let pauseHandler: (() => void) | null = null
+/** 注册到期暂停动作（init 层注入 player.pause，避免 timeoutExit↔player 循环 import） */
+export const registerTimeoutPauseHandler = (handler: () => void) => {
+  pauseHandler = handler
+}
 
 export const startTimeoutExit = (time: number) => {
   timeoutTools.start(time)

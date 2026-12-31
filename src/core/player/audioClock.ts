@@ -18,6 +18,7 @@ class AudioClock {
   // 用于「跳转/缓冲期间歌词按住目标值，不随外推超前/滞后」。
   private holding = false
   private holdMs = 0
+  private lastCorrectSystemMs = 0
 
   reset() {
     this.anchorPositionMs = 0
@@ -26,6 +27,7 @@ class AudioClock {
     this.playing = false
     this.holding = false
     this.holdMs = 0
+    this.lastCorrectSystemMs = 0
   }
 
   /** 以原生真实位置重置锚点，后续按时间外推（播放中）。 */
@@ -67,6 +69,30 @@ class AudioClock {
     this.anchorPositionMs = now * 1000
     this.anchorSystemMs = performance.now()
     this.playing = playing
+  }
+
+  /**
+   * 动态真值纠偏（AE sourceTime）：锚点外推与真值比对，死区 4ms 内不动，
+   * 增益 0.35、速率上限 40ms/秒、单拍上限 15ms，只挪锚点不硬跳，
+   * 逐字整行同一真值平滑收敛。偏差超 1s（seek/切歌）由调用方硬重锚。
+   */
+  correctToward(truthMs: number, rate = this.rate): boolean {
+    if (!this.playing || this.holding || this.anchorSystemMs <= 0) return false
+    const now = performance.now()
+    const currentMs = this.getTime() * 1000
+    const driftMs = truthMs - currentMs
+    if (Math.abs(driftMs) > 1000) return false
+    if (Math.abs(driftMs) <= 4) return true // 死区内已对齐，不硬重锚
+    const dtSec = this.lastCorrectSystemMs > 0
+      ? Math.max(0.016, Math.min(1, (now - this.lastCorrectSystemMs) / 1000))
+      : 0.1
+    this.lastCorrectSystemMs = now
+    const capMs = Math.min(15, 40 * dtSec)
+    const stepMs = Math.max(-capMs, Math.min(capMs, driftMs * 0.35))
+    this.anchorPositionMs = currentMs + stepMs
+    this.anchorSystemMs = now
+    this.rate = rate
+    return true
   }
 
   /** 是否已有有效锚点（起播恢复前为 false）：缓冲冻结策略据此选择锚定基准。 */

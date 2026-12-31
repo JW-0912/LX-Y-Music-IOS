@@ -120,6 +120,10 @@ export const getMusicUrlInfo = async({
   silent?: boolean
   fetchMusicId?: string
 }): Promise<{ url: string, quality: LX.Quality | null }> => {
+  // 在线链路报实际档位（降档后不冒充请求档）；本地/下载链路无回传才回退请求档
+  if (!('progress' in musicInfo) && musicInfo.source != 'local' && musicInfo.source != 'qs') {
+    return resolveOnlineMusicUrl({ musicInfo, quality, isRefresh, onToggleSource, allowToggleSource, silent, fetchMusicId })
+  }
   const url = await getMusicUrl({ musicInfo, quality, isRefresh, onToggleSource, allowToggleSource, silent, fetchMusicId })
   return { url, quality: quality ?? null }
 }

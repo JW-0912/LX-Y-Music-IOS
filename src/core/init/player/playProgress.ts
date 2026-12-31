@@ -193,7 +193,12 @@ export default () => {
         return
       }
 
-      audioClock.setAnchor(position * 1000 - getLyricClockCompensationMs(), settingState.setting['player.playbackRate'], playerState.isPlay)
+      // AE 动态真值：sourceTime 每拍限速纠偏（correctToward），偏差大/无锚点才硬重锚。
+      // FS 线纠偏在原生样本时钟里，AE 原生只报真值，纠偏必须在 JS 侧做，否则逐字抖动。
+      const truthMs = position * 1000 - getLyricClockCompensationMs()
+      if (!(isAetherActive() && audioClock.correctToward(truthMs, settingState.setting['player.playbackRate']))) {
+        audioClock.setAnchor(truthMs, settingState.setting['player.playbackRate'], playerState.isPlay)
+      }
       // 回传引擎真实位置：重锚原生歌词/位置时钟（控制中心/灵动岛歌词与进度 UI 同源
       // 校准）。nativeFlac 路径带原生时钟戳精确回放；AVPlayer 路径无原生戳——快照
       // 产生于发起后 stamped.ageMs（往返半程）处，重锚发起时快照年龄 = 已流逝总时长
